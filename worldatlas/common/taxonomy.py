@@ -177,15 +177,18 @@ def default_task_families_for_suites(supported_suites: Iterable[str]) -> list[st
     suite_tokens = {normalize_token(value) for value in supported_suites if str(value).strip()}
     if not suite_tokens:
         return []
-    if any(token.startswith("image_") or token.startswith("video_") for token in suite_tokens):
-        return ["video_generation"]
-    return []
+    task_families: list[str] = []
+    if any(token.startswith("image_") for token in suite_tokens):
+        task_families.append("video_generation")
+    if "memory_loop" in suite_tokens:
+        task_families.append("world_model")
+    return task_families
 
 
 def default_artifact_types_for_suites(supported_suites: Iterable[str]) -> list[str]:
     suite_tokens = {normalize_token(value) for value in supported_suites if str(value).strip()}
     artifact_types: list[str] = []
-    if any(token.startswith("image_") or token.startswith("video_") for token in suite_tokens):
+    if any(token.startswith("image_") or token == "memory_loop" for token in suite_tokens):
         artifact_types.append("video")
     return artifact_types
 

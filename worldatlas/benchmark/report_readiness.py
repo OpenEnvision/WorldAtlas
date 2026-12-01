@@ -87,7 +87,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Audit WorldAtlas report directories for reproducible result readiness."
     )
-    parser.add_argument("--reports-root", type=Path, default=project_root / "artifacts" / "reports")
+    parser.add_argument(
+        "--reports-root",
+        type=Path,
+        default=project_root / "artifacts" / "benchmark" / "reports",
+    )
     parser.add_argument(
         "--manifest",
         type=Path,
@@ -96,7 +100,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output-prefix",
         type=Path,
-        default=project_root / "artifacts" / "reports" / "report_readiness_audit",
+        default=project_root / "artifacts" / "benchmark" / "reports" / "report_readiness_audit",
         help="Output prefix. The script writes <prefix>.csv, <prefix>.md, and <prefix>.manifest.json.",
     )
     return parser.parse_args()
@@ -197,23 +201,28 @@ def classify_report(
     report_type: str,
     metric_present: Counter[str],
     metric_nonnull: Counter[str],
+    metric_na: Counter[str] | None = None,
 ) -> str:
+    na_counts = metric_na or Counter()
     full_rows = expected is not None and expected > 0 and rows == expected
     primary_metrics = PRIMARY_METRICS.get(report_type, [])
     full_primary = bool(primary_metrics) and all(
-        metric_nonnull.get(metric, 0) == rows for metric in primary_metrics
+        metric_nonnull.get(metric, 0) + na_counts.get(metric, 0) == rows
+        and (rows == 0 or metric_nonnull.get(metric, 0) > 0)
+        for metric in primary_metrics
     )
     attempted_primary = bool(primary_metrics) and all(
         metric_present.get(metric, 0) == rows for metric in primary_metrics
     )
+    any_scored = any(metric_nonnull.get(metric, 0) > 0 for metric in metric_names)
 
     if full_rows and row_errors == 0 and full_primary:
         return "COVERAGE_COMPLETE"
     if full_rows and row_errors == 0 and attempted_primary:
         return "FULL_ATTEMPT_METRIC_GAPS"
-    if full_rows and metric_names and metric_rows == rows:
+    if full_rows and row_errors == 0 and metric_names and metric_rows == rows and any_scored:
         return "FULL_ROWS_METRICS_PRESENT"
-    if full_rows and metric_names:
+    if full_rows and metric_names and any_scored:
         return "FULL_ROWS_PARTIAL_METRICS"
     if full_rows:
         return "FULL_ROWS_EMPTY_OR_FAILED"
@@ -241,9 +250,11 @@ def audit_report(report_dir: Path, expected_counts: dict[str, int]) -> ReportAud
     suites: Counter[str] = Counter()
     metric_present: Counter[str] = Counter()
     metric_nonnull: Counter[str] = Counter()
+    metric_na: Counter[str] = Counter()
     rows = 0
     row_errors = 0
     metric_rows = 0
+    malformed_lines = 0
     sample_ids: set[str] = set()
     invalid_identity = False
     from worldatlas.benchmark.runtime_health import metric_output_failed
@@ -252,7 +263,16 @@ def audit_report(report_dir: Path, expected_counts: dict[str, int]) -> ReportAud
         for line in handle:
             if not line.strip():
                 continue
-            payload = json.loads(line)
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError:
+                malformed_lines += 1
+                invalid_identity = True
+                continue
+            if not isinstance(payload, dict):
+                malformed_lines += 1
+                invalid_identity = True
+                continue
             rows += 1
             sample_id = payload.get("sample_id")
             if not sample_id or sample_id in sample_ids:
@@ -268,12 +288,12 @@ def audit_report(report_dir: Path, expected_counts: dict[str, int]) -> ReportAud
                 metric_rows += 1
             for metric_name, metric_payload in metric_items(metrics):
                 metric_present[metric_name] += 1
-                if (
-                    not metric_output_failed(metric_payload)
-                    and metric_payload.get("normalized") is not None
-                    and metric_payload.get("eligibility_status", "official") == "official"
-                ):
-                    metric_nonnull[metric_name] += 1
+                eligibility = metric_payload.get("eligibility_status", "official")
+                if not metric_output_failed(metric_payload):
+                    if metric_payload.get("normalized") is not None and eligibility == "official":
+                        metric_nonnull[metric_name] += 1
+                    elif eligibility == "not_applicable":
+                        metric_na[metric_name] += 1
 
     suite = suites.most_common(1)[0][0] if suites else ""
     expected = expected_counts.get(suite)
@@ -288,6 +308,7 @@ def audit_report(report_dir: Path, expected_counts: dict[str, int]) -> ReportAud
         report_type=report_type,
         metric_present=metric_present,
         metric_nonnull=metric_nonnull,
+        metric_na=metric_na,
     )
     if invalid_identity or len(suites) != 1:
         status = "INVALID_SAMPLE_COVERAGE"
@@ -297,6 +318,8 @@ def audit_report(report_dir: Path, expected_counts: dict[str, int]) -> ReportAud
         for metric in PRIMARY_METRICS.get(report_type, [])
     )
     notes: list[str] = []
+    if malformed_lines:
+        notes.append(f"malformed_jsonl_lines={malformed_lines}")
     if invalid_identity:
         notes.append("duplicate_or_missing_sample_id")
     if row_errors:

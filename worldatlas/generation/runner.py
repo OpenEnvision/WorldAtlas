@@ -40,6 +40,8 @@ def _select_samples(
         raise ValueError(f"num_shards must be positive, got {num_shards}")
     if shard_index < 0 or shard_index >= num_shards:
         raise ValueError(f"shard_index must be within [0, {num_shards - 1}]")
+    if limit is not None and limit < 0:
+        raise ValueError(f"limit must be non-negative, got {limit}")
 
     selected: list[BenchmarkSample] = []
     if limit == 0:
@@ -342,6 +344,7 @@ def generate_predictions(
     fail_fast: bool = False,
 ) -> dict[str, Any]:
     from worldatlas.benchmark.sample_identity import (
+        IMAGE_LEVELS,
         resolve_bound_prediction,
         validate_source_identity,
     )
@@ -404,7 +407,11 @@ def generate_predictions(
     )
 
     for sample_index, sample in enumerate(selected_samples, start=1):
-        if sample.source_name == "worldatlas_formal_image" and not sample.sample_id_policy:
+        if (
+            sample.suite in IMAGE_LEVELS
+            and sample.source_name == "worldatlas_formal_image"
+            and not sample.sample_id_policy
+        ):
             raise ValueError(
                 "Formal WorldAtlas image generation requires the filename-ID manifest; legacy ordinal generation is disabled"
             )
@@ -412,7 +419,7 @@ def generate_predictions(
         source_hash = None
         if sample.sample_id_policy:
             source_hash = validate_source_identity(sample)
-            if prediction_path.exists() and not overwrite:
+            if _nonempty_file(prediction_path) and not overwrite:
                 if not sample.prediction_binding and sample.sample_id in prior_bindings:
                     sample = replace(
                         sample,
@@ -467,7 +474,8 @@ def generate_predictions(
                 records=records,
             )
             if fail_fast:
-                _write_generation_outputs(
+                _publish_generation_outputs(
+                    selected_samples=selected_samples,
                     output_dir=output_dir,
                     records=records,
                     prompt_map=prompt_map,
@@ -481,7 +489,7 @@ def generate_predictions(
             continue
         generation_started_at: float | None = None
         try:
-            if overwrite or not prediction_path.exists():
+            if overwrite or not _nonempty_file(prediction_path):
                 if use_batch_generation:
                     pending_requests.append(
                         PreparedGenerationRequest(
@@ -561,7 +569,8 @@ def generate_predictions(
                 records=records,
             )
             if fail_fast:
-                _write_generation_outputs(
+                _publish_generation_outputs(
+                    selected_samples=selected_samples,
                     output_dir=output_dir,
                     records=records,
                     prompt_map=prompt_map,
@@ -598,15 +607,19 @@ def generate_predictions(
             checkpoint_policy=checkpoint_load_policy,
         )
         batch_started_at = time.perf_counter()
-        with (
-            ProgressHeartbeat(samples=len(pending_requests), model=model_config.name),
-            _hide_previous_outputs([request.output_path for request in pending_requests]),
-        ):
-            _apply_batch_generation_results(
-                adapter=adapter,
-                pending_requests=pending_requests,
-                records_by_sample_id=records_by_sample_id,
-            )
+        batch_error: Exception | None = None
+        try:
+            with (
+                ProgressHeartbeat(samples=len(pending_requests), model=model_config.name),
+                _hide_previous_outputs([request.output_path for request in pending_requests]),
+            ):
+                _apply_batch_generation_results(
+                    adapter=adapter,
+                    pending_requests=pending_requests,
+                    records_by_sample_id=records_by_sample_id,
+                )
+        except Exception as exc:
+            batch_error = exc
         _validate_record_outputs(records)
         counts = _status_counts(records)
         log_progress(
@@ -615,17 +628,32 @@ def generate_predictions(
             generated=counts["generated"],
             skipped=counts["skipped_existing"],
             failed=counts["failed"],
+            error=None if batch_error is None else str(batch_error),
         )
         if fail_fast:
-            first_failed = next((item for item in records if item["status"] == "failed"), None)
-            if first_failed is not None:
-                _write_generation_outputs(
+            if batch_error is not None:
+                _publish_generation_outputs(
+                    selected_samples=selected_samples,
                     output_dir=output_dir,
                     records=records,
                     prompt_map=prompt_map,
                     model_config=model_config,
                     shard_index=shard_index,
                     num_shards=num_shards,
+                    validate=False,
+                )
+                raise batch_error
+            first_failed = next((item for item in records if item["status"] == "failed"), None)
+            if first_failed is not None:
+                _publish_generation_outputs(
+                    selected_samples=selected_samples,
+                    output_dir=output_dir,
+                    records=records,
+                    prompt_map=prompt_map,
+                    model_config=model_config,
+                    shard_index=shard_index,
+                    num_shards=num_shards,
+                    validate=False,
                 )
                 raise RuntimeError(
                     f"Generation failed for {first_failed['sample_id']}: {first_failed['error']}"
@@ -633,6 +661,53 @@ def generate_predictions(
     else:
         _validate_record_outputs(records)
 
+    result = _publish_generation_outputs(
+        selected_samples=selected_samples,
+        output_dir=output_dir,
+        records=records,
+        prompt_map=prompt_map,
+        model_config=model_config,
+        shard_index=shard_index,
+        num_shards=num_shards,
+        validate=False,
+    )
+    counts = _status_counts(records)
+    elapsed_s = time.perf_counter() - job_started_at
+    done = counts["generated"] + counts["skipped_existing"] + counts["failed"]
+    log_progress(
+        "job_done",
+        job_id=os.environ.get("WORLDATLAS_JOB_ID"),
+        model=model_config.name,
+        shard=f"{shard_index}/{num_shards}",
+        generated=counts["generated"],
+        skipped=counts["skipped_existing"],
+        failed=counts["failed"],
+        elapsed_s=f"{elapsed_s:.1f}",
+        rate_samples_per_hour=rate_samples_per_hour(done, elapsed_s),
+        output_dir=str(output_dir),
+    )
+    return result
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
+
+
+def _publish_generation_outputs(
+    *,
+    selected_samples: list[BenchmarkSample],
+    output_dir: Path,
+    records: list[dict[str, Any]],
+    prompt_map: dict[str, str],
+    model_config: ModelRuntimeConfig,
+    shard_index: int,
+    num_shards: int,
+    validate: bool = True,
+) -> dict[str, Any]:
+    if validate:
+        _validate_record_outputs(records)
     result = _write_generation_outputs(
         output_dir=output_dir,
         records=records,
@@ -652,24 +727,9 @@ def generate_predictions(
     )
     result["manifest"]["evaluation_manifest"] = str(evaluation_manifest)
     shard_suffix = f".shard{shard_index}" if num_shards > 1 else ""
-    (output_dir / f"generation_manifest{shard_suffix}.json").write_text(
+    _write_text_atomic(
+        output_dir / f"generation_manifest{shard_suffix}.json",
         json.dumps(result["manifest"], indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    counts = _status_counts(records)
-    elapsed_s = time.perf_counter() - job_started_at
-    done = counts["generated"] + counts["skipped_existing"] + counts["failed"]
-    log_progress(
-        "job_done",
-        job_id=os.environ.get("WORLDATLAS_JOB_ID"),
-        model=model_config.name,
-        shard=f"{shard_index}/{num_shards}",
-        generated=counts["generated"],
-        skipped=counts["skipped_existing"],
-        failed=counts["failed"],
-        elapsed_s=f"{elapsed_s:.1f}",
-        rate_samples_per_hour=rate_samples_per_hour(done, elapsed_s),
-        output_dir=str(output_dir),
     )
     return result
 
@@ -741,18 +801,18 @@ def _write_generation_outputs(
             else:
                 prompt_map.pop(key, None)
         saved_records[record["sample_id"]] = saved
-    (output_dir / f"generation_manifest{shard_suffix}.json").write_text(
+    _write_text_atomic(
+        output_dir / f"generation_manifest{shard_suffix}.json",
         json.dumps(manifest_payload, indent=2, ensure_ascii=False),
-        encoding="utf-8",
     )
-    temporary = records_path.with_suffix(".jsonl.tmp")
+    temporary = records_path.with_name(f".{records_path.name}.{os.getpid()}.tmp")
     with temporary.open("w", encoding="utf-8") as file:
         for record in saved_records.values():
             file.write(json.dumps(record, ensure_ascii=False) + "\n")
     temporary.replace(records_path)
-    (output_dir / f"prompt_map{shard_suffix}.json").write_text(
+    _write_text_atomic(
+        output_dir / f"prompt_map{shard_suffix}.json",
         json.dumps(prompt_map, indent=2, ensure_ascii=False),
-        encoding="utf-8",
     )
     return {
         "manifest": manifest_payload,

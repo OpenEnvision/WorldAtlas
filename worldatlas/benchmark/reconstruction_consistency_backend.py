@@ -469,7 +469,7 @@ def _compute_wbench_metrics(
     else:
         geo_result = {
             "geometric_consistency": 0.0,
-            "geo_mean_rel_error": float("inf"),
+            "geo_mean_rel_error": None,
             "valid_frames": 0,
             "error": "all frames invalid",
         }
@@ -621,6 +621,12 @@ def compute_reconstruction_consistency(
     geometric = float(geo_result.get("geometric_consistency", 0.0))
     photo_psnr = float(photo_result.get("photo_mean_psnr", 0.0))
     photometric = float(photo_result.get("photometric_consistency", 0.0))
+    raw_geo_rel = geo_result.get("geo_mean_rel_error")
+    geo_mean_rel_error = (
+        float(raw_geo_rel)
+        if isinstance(raw_geo_rel, (int, float)) and np.isfinite(raw_geo_rel)
+        else None
+    )
     details = {
         "source_metric": "reconstruction_consistency",
         "method": "wbench_da3_depth_reprojection",
@@ -639,7 +645,7 @@ def compute_reconstruction_consistency(
         # score to 4 decimals and PSNR to 2 before reporting; WorldAtlas only
         # rounds when serializing aggregate summaries.
         "geometric_consistency": geometric,
-        "geo_mean_rel_error": float(geo_result.get("geo_mean_rel_error", 0.0)),
+        "geo_mean_rel_error": geo_mean_rel_error,
         "photometric_psnr": photo_psnr,
         "photometric_consistency": photometric,
         "geo_valid_frames": int(geo_result.get("valid_frames", 0)),

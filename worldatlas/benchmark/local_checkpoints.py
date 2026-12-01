@@ -214,6 +214,20 @@ def _tree_content_digest(src: Path) -> str:
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
+def _materialized_tree_digest(src: Path, kind: str) -> str | None:
+    resolved_src = src.resolve()
+    for candidate in local_cache_candidates(kind):
+        try:
+            relative = resolved_src.relative_to(candidate.resolve())
+        except (OSError, ValueError):
+            continue
+        if relative.parts:
+            digest = relative.parts[0]
+            if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                return digest
+    return None
+
+
 def materialize_local_tree(src: Path, *, kind: str, dest_name: str | None = None) -> Path:
     """Flock + copy a directory tree (HF hub snapshots with relative blob links)."""
     src = Path(src)
@@ -222,12 +236,8 @@ def materialize_local_tree(src: Path, *, kind: str, dest_name: str | None = None
     if _skip_local_copy():
         return src
     if is_already_materialized(src, kind):
-        expected = src.parent.name
-        if (
-            len(expected) == 64
-            and all(c in "0123456789abcdef" for c in expected)
-            and _tree_content_digest(src) != expected
-        ):
+        expected = _materialized_tree_digest(src, kind)
+        if expected is not None and _tree_content_digest(src) != expected:
             raise MetricLoadError(f"Corrupted content-addressed checkpoint tree: {src}")
         return src
     needed = _tree_nbytes(src)
@@ -462,12 +472,29 @@ def ensure_local_alexnet_weights() -> Path:
     hub.parent.mkdir(parents=True, exist_ok=True)
     if _is_usable_alexnet(hub):
         return hub
-    if hub.exists() or hub.is_symlink():
-        hub.unlink()
-    try:
-        hub.symlink_to(src.resolve())
-    except OSError:
-        shutil.copyfile(src, hub)
+    lock_path = hub.parent / f".{ALEXNET_WEIGHTS_NAME}.lock"
+    with exclusive_file_lock(lock_path):
+        if _is_usable_alexnet(hub):
+            return hub
+        resolved_src = src.resolve()
+        tmp_path = hub.with_name(f".{ALEXNET_WEIGHTS_NAME}.tmp.{os.getpid()}")
+        try:
+            if tmp_path.exists() or tmp_path.is_symlink():
+                tmp_path.unlink()
+            try:
+                tmp_path.symlink_to(resolved_src)
+                os.replace(tmp_path, hub)
+            except OSError:
+                if tmp_path.exists() or tmp_path.is_symlink():
+                    tmp_path.unlink()
+                shutil.copyfile(resolved_src, tmp_path)
+                os.replace(tmp_path, hub)
+        finally:
+            if tmp_path.exists() or tmp_path.is_symlink():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
     if not _is_usable_alexnet(hub):
         raise MetricLoadError(f"LPIPS AlexNet weights could not be placed at {hub}")
     return hub
@@ -606,7 +633,7 @@ def prepare_metric_checkpoints(metrics: Iterable[str]) -> dict[str, str]:
     """Copy shared weights once per node for the selected metrics."""
     names = {str(name).strip() for name in metrics if str(name).strip()}
     env: dict[str, str] = {}
-    if names & {"optical_flow_aepe", "motion_magnitude"}:
+    if names & {"optical_flow_aepe", "motion_magnitude", "motion_accuracy"}:
         env.update(prepare_sea_raft_checkpoint())
     if "motion_smoothness" in names:
         env.update(prepare_lpips_alexnet_checkpoint())

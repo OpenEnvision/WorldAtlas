@@ -13,8 +13,6 @@ MEMORY_SUITE = "memory_loop"
 VIDEO_PREDICTION_SUITES = (
     "image_static",
     "image_dynamic",
-    "video_static",
-    "video_dynamic",
     MEMORY_SUITE,
 )
 # Suites whose camera trajectory is synthesized from ``camera_path`` tokens rather than
@@ -53,7 +51,7 @@ def prediction_modality_for_task(
         return "video"
     if suite_token in VIDEO_PREDICTION_SUITES:
         return "video"
-    if suite_token.startswith("image_") or suite_token.startswith("video_"):
+    if suite_token.startswith("image_"):
         return "video"
     if artifact_token == "video":
         return "video"
@@ -104,29 +102,23 @@ def build_prompts(
     motion_category: str | None,
 ) -> tuple[str, str]:
     style_text = humanize_label(style)
-    if asset_level in {"image_static", "video_static"}:
+    if asset_level == "image_static":
         environment_text = humanize_label(environment)
         scene_text = humanize_label(scene)
         current = f"A {style_text} {environment_text} {scene_text} scene."
-        if asset_level == "image_static":
-            target = (
-                f"Generate a {style_text} video rollout from the reference image of a "
-                f"{environment_text} {scene_text} scene with stable scene identity."
-            )
-        else:
-            target = f"Generate a {style_text} video of a coherent {environment_text} {scene_text} scene."
+        target = (
+            f"Generate a {style_text} video rollout from the reference image of a "
+            f"{environment_text} {scene_text} scene with stable scene identity."
+        )
         return current, target
 
     motion_text = humanize_label(motion_category)
     motion_control = motion_text if motion_text.endswith("motion") else f"{motion_text} motion"
     current = f"A {style_text} scene with {motion_control}."
-    if asset_level in {"image_dynamic", "image_nonformal"}:
-        target = (
-            f"Generate a {style_text} video rollout from the reference image with "
-            f"clear {motion_control} and coherent appearance."
-        )
-    else:
-        target = f"Generate a {style_text} video with {motion_control} and coherent appearance."
+    target = (
+        f"Generate a {style_text} video rollout from the reference image with "
+        f"clear {motion_control} and coherent appearance."
+    )
     return current, target
 
 

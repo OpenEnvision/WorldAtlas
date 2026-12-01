@@ -43,10 +43,14 @@ from worldatlas.benchmark.distribution_clips import (
 from worldatlas.benchmark.fvmd_reference import cache_lock, prepare_reference_selection
 from worldatlas.benchmark.fvmd_streaming import ordered_prefetch
 from worldatlas.benchmark.metrics.base import normalize_score
-from worldatlas.common.checkpoints import checkpoint_env, filter_checkpoint_env_overrides
+from worldatlas.common.checkpoints import (
+    checkpoint_env,
+    filter_checkpoint_env_overrides,
+    project_root,
+)
 from worldatlas.common.progress import log_progress
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = project_root()
 DEFAULT_FVMD_REPO_CANDIDATES = (PROJECT_ROOT / "thirdparty" / "FVMD-frechet-video-motion-distance",)
 DEFAULT_ANALYSIS_SIZE = 256
 
@@ -123,11 +127,15 @@ def _prepare_runtime_environment(runtime: dict[str, Any]) -> None:
     os.environ.update(filter_checkpoint_env_overrides(dict(runtime.get("env", {}))))
 
 
-def _visible_cuda_tokens() -> list[str]:
-    raw = os.environ.get("WORLDATLAS_FVMD_DEVICE_IDS") or os.environ.get("CUDA_VISIBLE_DEVICES")
+def _parse_cuda_tokens(raw: str | None) -> list[str]:
     if raw is None or not str(raw).strip() or str(raw).strip() == "-1":
         return []
     return [token.strip() for token in str(raw).split(",") if token.strip()]
+
+
+def _visible_cuda_tokens() -> list[str]:
+    raw = os.environ.get("WORLDATLAS_FVMD_DEVICE_IDS") or os.environ.get("CUDA_VISIBLE_DEVICES")
+    return _parse_cuda_tokens(raw)
 
 
 def _resolve_device_ids(runtime: dict[str, Any]) -> list[int]:
@@ -135,13 +143,17 @@ def _resolve_device_ids(runtime: dict[str, Any]) -> list[int]:
 
     Official ``run_tracking`` asserts ``B == 1``, so ``DataParallel`` cannot
     split a clip. Multiple visible devices therefore mean independent trackers,
-    not a different Frechet formula. ``device_ids`` in runtime wins; otherwise a
-    multi-id ``CUDA_VISIBLE_DEVICES`` is remapped to ``0..n-1``.
+    not a different Frechet formula. ``device_ids`` in runtime wins, followed
+    by explicit ``WORLDATLAS_FVMD_DEVICE_IDS``; otherwise a multi-id
+    ``CUDA_VISIBLE_DEVICES`` is remapped to ``0..n-1``.
     """
     configured = runtime.get("device_ids")
     if configured:
         return [int(value) for value in configured]
-    tokens = _visible_cuda_tokens()
+    explicit = _parse_cuda_tokens(os.environ.get("WORLDATLAS_FVMD_DEVICE_IDS"))
+    if explicit:
+        return [int(value) for value in explicit]
+    tokens = _parse_cuda_tokens(os.environ.get("CUDA_VISIBLE_DEVICES"))
     if len(tokens) > 1:
         return list(range(len(tokens)))
     return [0]

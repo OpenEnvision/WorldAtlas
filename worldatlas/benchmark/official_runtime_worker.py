@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 from worldatlas.benchmark.official_runtime import (
-    compute_camera_error,
     compute_motion_accuracy,
     compute_motion_magnitude,
     compute_motion_smoothness,
@@ -23,7 +22,6 @@ from worldatlas.benchmark.official_runtime import (
 from worldatlas.common.progress import ProgressHeartbeat, log_exception, log_progress
 
 METRIC_HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
-    "camera_error": compute_camera_error,
     "reprojection_error": compute_reprojection_error,
     "optical_flow_aepe": compute_optical_flow_aepe,
     "motion_magnitude": compute_motion_magnitude,

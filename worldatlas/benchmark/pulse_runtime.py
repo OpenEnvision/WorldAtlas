@@ -33,7 +33,9 @@ PULSE_RESULT_CACHE_SCHEMA = 2
 
 
 def _project_root() -> Path:
-    return Path(__file__).resolve().parents[2]
+    from worldatlas.common.checkpoints import project_root
+
+    return project_root()
 
 
 def _runtime_cache_dir(name: str) -> Path:
@@ -221,41 +223,45 @@ def _maybe_run_in_subprocess(
         "--response",
         str(response_path),
     ]
+    keep_ipc = bool((runtime or {}).get("keep_ipc", False))
     try:
-        completed = run_progress_subprocess(
-            command,
-            cwd=str(_project_root()),
-            env=_subprocess_runtime_env(runtime),
-            check=True,
-        )
-    except subprocess.CalledProcessError as exc:
-        stderr = (exc.stderr or "").strip()
-        stdout = (exc.stdout or "").strip()
-        details = " | ".join(part for part in (stderr, stdout) if part)
-        raise RuntimeError(f"pulse runtime subprocess failed: {details}") from exc
-    if not response_path.exists():
-        logs = " | ".join(
-            part
-            for part in ((completed.stderr or "").strip(), (completed.stdout or "").strip())
-            if part
-        )
-        raise RuntimeError(f"pulse runtime subprocess did not write a response: {logs}")
-    response = json.loads(response_path.read_text(encoding="utf-8"))
-    request_path.unlink(missing_ok=True)
-    response_path.unlink(missing_ok=True)
-    if not bool(response.get("ok")):
-        error_type = str(response.get("error_type") or "")
-        error = str(response.get("error") or "pulse runtime subprocess failed")
-        traceback_text = str(response.get("traceback") or "").strip()
-        stdout = str(response.get("stdout") or "").strip()
-        stderr = str(response.get("stderr") or "").strip()
-        details = " | ".join(part for part in (error, traceback_text, stderr, stdout) if part)
-        if error_type == "MetricLoadError":
-            raise MetricLoadError(details)
-        if error_type == "CudaContextError":
-            raise CudaContextError(details)
-        raise RuntimeError(details)
-    return dict(response["result"])
+        try:
+            completed = run_progress_subprocess(
+                command,
+                cwd=str(_project_root()),
+                env=_subprocess_runtime_env(runtime),
+                check=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            stderr = (exc.stderr or "").strip()
+            stdout = (exc.stdout or "").strip()
+            details = " | ".join(part for part in (stderr, stdout) if part)
+            raise RuntimeError(f"pulse runtime subprocess failed: {details}") from exc
+        if not response_path.exists():
+            logs = " | ".join(
+                part
+                for part in ((completed.stderr or "").strip(), (completed.stdout or "").strip())
+                if part
+            )
+            raise RuntimeError(f"pulse runtime subprocess did not write a response: {logs}")
+        response = json.loads(response_path.read_text(encoding="utf-8"))
+        if not bool(response.get("ok")):
+            error_type = str(response.get("error_type") or "")
+            error = str(response.get("error") or "pulse runtime subprocess failed")
+            traceback_text = str(response.get("traceback") or "").strip()
+            stdout = str(response.get("stdout") or "").strip()
+            stderr = str(response.get("stderr") or "").strip()
+            details = " | ".join(part for part in (error, traceback_text, stderr, stdout) if part)
+            if error_type == "MetricLoadError":
+                raise MetricLoadError(details)
+            if error_type == "CudaContextError":
+                raise CudaContextError(details)
+            raise RuntimeError(details)
+        return dict(response["result"])
+    finally:
+        if not keep_ipc:
+            request_path.unlink(missing_ok=True)
+            response_path.unlink(missing_ok=True)
 
 
 def resolve_pulse_of_motion_checkpoint(

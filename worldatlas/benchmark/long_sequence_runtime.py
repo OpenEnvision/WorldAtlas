@@ -14,10 +14,14 @@ from typing import Any
 from worldatlas.benchmark.long_sequence_assets import inspect_long_sequence_layout
 from worldatlas.benchmark.metric_errors import MetricLoadError
 from worldatlas.benchmark.runtime_health import CudaContextError
-from worldatlas.common.checkpoints import apply_checkpoint_env, filter_checkpoint_env_overrides
+from worldatlas.common.checkpoints import (
+    apply_checkpoint_env,
+    filter_checkpoint_env_overrides,
+    project_root,
+)
 from worldatlas.common.progress import run_progress_subprocess
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = project_root()
 LONG_SEQUENCE_RUNTIME_WORKER_ENV = "WORLDATLAS_LONG_SEQUENCE_RUNTIME_WORKER"
 LONG_SEQUENCE_DIMENSION_MAP = {
     "long_sequence_motion_smoothness": "motion_smoothness",
@@ -297,45 +301,50 @@ def _maybe_run_in_subprocess(
         "--response",
         str(response_path),
     ]
+    keep_ipc = _coerce_runtime_bool((runtime or {}).get("keep_ipc"), default=False)
     try:
-        completed = run_progress_subprocess(
-            command,
-            cwd=str(PROJECT_ROOT),
-            env=_subprocess_runtime_env(runtime),
-            check=True,
-        )
-    except subprocess.CalledProcessError as exc:
-        stderr = (exc.stderr or "").strip()
-        stdout = (exc.stdout or "").strip()
-        raise RuntimeError(
-            " | ".join(
-                part for part in ("Long-sequence runtime subprocess failed", stderr, stdout) if part
+        try:
+            completed = run_progress_subprocess(
+                command,
+                cwd=str(PROJECT_ROOT),
+                env=_subprocess_runtime_env(runtime),
+                check=True,
             )
-        ) from exc
-    if not response_path.exists():
-        logs = " | ".join(
-            part
-            for part in ((completed.stderr or "").strip(), (completed.stdout or "").strip())
-            if part
-        )
-        raise RuntimeError(f"Long-sequence runtime subprocess did not write a response: {logs}")
-    response = json.loads(response_path.read_text(encoding="utf-8"))
-    if not _coerce_runtime_bool((runtime or {}).get("keep_ipc"), default=False):
-        request_path.unlink(missing_ok=True)
-        response_path.unlink(missing_ok=True)
-    if not bool(response.get("ok")):
-        error_type = str(response.get("error_type") or "")
-        error = str(response.get("error") or "Long-sequence runtime subprocess failed")
-        traceback_text = str(response.get("traceback") or "").strip()
-        stderr = str(response.get("stderr") or "").strip()
-        stdout = str(response.get("stdout") or "").strip()
-        details = " | ".join(part for part in (error, traceback_text, stderr, stdout) if part)
-        if error_type == "MetricLoadError":
-            raise MetricLoadError(details)
-        if error_type == "CudaContextError":
-            raise CudaContextError(details)
-        raise RuntimeError(details)
-    return dict(response["result"])
+        except subprocess.CalledProcessError as exc:
+            stderr = (exc.stderr or "").strip()
+            stdout = (exc.stdout or "").strip()
+            raise RuntimeError(
+                " | ".join(
+                    part
+                    for part in ("Long-sequence runtime subprocess failed", stderr, stdout)
+                    if part
+                )
+            ) from exc
+        if not response_path.exists():
+            logs = " | ".join(
+                part
+                for part in ((completed.stderr or "").strip(), (completed.stdout or "").strip())
+                if part
+            )
+            raise RuntimeError(f"Long-sequence runtime subprocess did not write a response: {logs}")
+        response = json.loads(response_path.read_text(encoding="utf-8"))
+        if not bool(response.get("ok")):
+            error_type = str(response.get("error_type") or "")
+            error = str(response.get("error") or "Long-sequence runtime subprocess failed")
+            traceback_text = str(response.get("traceback") or "").strip()
+            stderr = str(response.get("stderr") or "").strip()
+            stdout = str(response.get("stdout") or "").strip()
+            details = " | ".join(part for part in (error, traceback_text, stderr, stdout) if part)
+            if error_type == "MetricLoadError":
+                raise MetricLoadError(details)
+            if error_type == "CudaContextError":
+                raise CudaContextError(details)
+            raise RuntimeError(details)
+        return dict(response["result"])
+    finally:
+        if not keep_ipc:
+            request_path.unlink(missing_ok=True)
+            response_path.unlink(missing_ok=True)
 
 
 def compute_long_sequence_metrics(

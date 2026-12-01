@@ -58,19 +58,21 @@ def _hf_home_candidates() -> list[Path]:
 
 
 def unidepth_snapshot_dir() -> Path:
-    for hf_home in _hf_home_candidates():
+    candidates = _hf_home_candidates()
+    for hf_home in candidates:
         official = (
             unidepth_hub_dir(hf_home) / "snapshots" / VIPE_UNIDEPTH_REVISION / "model.safetensors"
         )
         if _usable_min(official, UNIDEPTH_MIN_BYTES):
             return official.parent
+    for hf_home in candidates:
         legacy = unidepth_weight_path(hf_home)
         if _usable_min(legacy, UNIDEPTH_MIN_BYTES):
             return legacy.parent
     raise MetricLoadError(
         "Official UniDepthV2 snapshot missing offline. Expected "
         f"hub/{UNIDEPTH_HF_REPO}/snapshots/{VIPE_UNIDEPTH_REVISION}/model.safetensors "
-        f"under one of: {', '.join(str(path) for path in _hf_home_candidates())}"
+        f"under one of: {', '.join(str(path) for path in candidates)}"
     )
 
 

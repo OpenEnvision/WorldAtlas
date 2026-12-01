@@ -46,9 +46,100 @@ To submit your model, see the [Submission guide](https://worldatlas.worldatlas-s
 
 ## 🚀 Quick Start
 
-See the [Getting Started guide](https://worldatlas.worldatlas-site.workers.dev/doc/getting-started/) for installation, data preparation, and runtime setup ([中文](https://worldatlas.worldatlas-site.workers.dev/doc/zh/getting-started/)).
+Full hosted documentation is available in [Getting Started](https://worldatlas.worldatlas-site.workers.dev/doc/getting-started/) ([中文](https://worldatlas.worldatlas-site.workers.dev/doc/zh/getting-started/)). The essential in-repo steps are summarized below.
 
-Download the benchmark dataset from [Hugging Face](https://huggingface.co/datasets/OpenEnvisionLab/WorldAtlas) or [ModelScope](https://modelscope.cn/datasets/OpenEnvision/WorldAtlas).
+### 1. Prerequisites & Environments
+
+- **System tools:** Linux with NVIDIA GPU, Python `>= 3.10`, `ffmpeg` + `ffprobe`, `git`, `git-lfs`, `wget`, `unzip`, and CUDA Toolkit (`nvcc` + C++ compiler) for compiled metric extensions.
+- **Keep environments decoupled:** The main GPU evaluation environment (`numpy<2`), JAX distribution/trajectory overlay (`requirements/metrics-cu121.txt`), MegaSAM (`MEGASAM_PYTHON`), ViPE (`memory_loop`), and each generative model adapter run best in separate Python environments.
+
+```bash
+# Main GPU evaluation environment (install matching PyTorch CUDA wheels first)
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+pip install -r requirements/eval-gpu.txt -e .
+
+# Optional: JAX + V-JEPA overlay for fvmd, jedi, and trajan
+# (use a --system-site-packages venv on top of your numpy<2 GPU eval env)
+pip install -c requirements/metrics-cu121.txt jax jaxlib flax optax dm-haiku einops vjepa
+```
+
+### 2. Download Dataset & Build Manifests
+
+Download the benchmark dataset (~73 GB, Apache-2.0) from [Hugging Face](https://huggingface.co/datasets/OpenEnvisionLab/WorldAtlas) (accept the dataset terms and run `huggingface-cli login` first) or [ModelScope](https://modelscope.cn/datasets/OpenEnvision/WorldAtlas) directly into `data/`:
+
+```bash
+# Download the full dataset into data/
+huggingface-cli download OpenEnvisionLab/WorldAtlas \
+  --repo-type dataset \
+  --local-dir data
+
+# Or download only a subset (e.g. image_static + its reference videos)
+huggingface-cli download OpenEnvisionLab/WorldAtlas \
+  --repo-type dataset \
+  --local-dir data \
+  --include "image/image_annotations.json" \
+  --include "image/static/*" \
+  --include "video/static/*"
+```
+
+Resulting layout under `data/` (matching `config/benchmark.yaml`):
+
+```text
+data/
+├── image/
+│   ├── image_annotations.json          # annotations for all 5,000 static & dynamic images
+│   ├── static/                         # 3,372 images
+│   │   └── <style>/<environment>/<scene>/<image>.{jpg,jpeg,png}
+│   ├── dynamic/                        # 1,628 images + object masks
+│   │   └── <style>/
+│   │       ├── images/<motion_category>/<image>.{jpg,jpeg,png}
+│   │       └── masks/<motion_category>/<stem>/{*.png,meta.json}
+│   └── memory/
+│       ├── 30s/                        # 480 initial images (.png) + cases.jsonl + name_mapping.csv + selection.json
+│       └── 60s/                        # 480 initial images (.png) + cases.jsonl + name_mapping.csv + selection.json
+└── video/                              # 4,961 real reference videos (benchmark.reference_corpus for jedi & fvmd)
+    ├── static/                         # 4,000 videos (duration buckets: 0-5s, 5-10s, 10-20s)
+    │   └── <style>/<environment>/<scene>/<duration_bucket>/<video>.mp4
+    └── dynamic/                        # 961 videos
+        └── videos/<motion_category>/<video>.mp4
+```
+
+```bash
+# Build evaluation manifest (use --memory-duration-seconds 30 or 60 to select memory pool)
+worldatlas build-manifest --config config/benchmark.yaml
+
+# Index real reference videos for suite-level distribution metrics (jedi, fvmd)
+worldatlas build-reference-corpus --config config/benchmark.yaml
+```
+
+### 3. Check Out Metric Sources & Download Checkpoints
+
+```bash
+# Check out pinned metric repos + apply runtime patches (or pass --suite image_static|image_dynamic|memory_loop)
+python scripts/checkout_dependencies.py --metrics
+
+# Download complete offline metric checkpoints for one suite or all suites into ckpt/
+bash scripts/download_metric_checkpoints.sh --suite image_static
+# Or download everything across image_static, image_dynamic, and memory_loop:
+bash scripts/download_metric_checkpoints.sh --all
+
+# Validate CLI and model configs (pass --model-config <yaml> to check one adapter's layout)
+python scripts/check_installation.py
+```
+
+Metrics with compiled CUDA extensions (`DROID-SLAM`, `mega-sam/base`, `sam2`, `GroundingDINO`, `FeatUp`, `VFIMamba`, `vipe`) are documented in [`thirdparty/README.md`](thirdparty/README.md). Shared model backbone paths (`Wan2.1`, `umt5-xxl`, `t5-11b`, `Cosmos-Tokenize1`, `DA3-GIANT`) are documented in [`config/models/README.md`](config/models/README.md).
+
+### Key Environment Variables
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `WORLDATLAS_CHECKPOINT_ROOT` | Shared checkpoint root (redirects `ckpt/`, HF cache, Torch Hub cache) | `<repo>/ckpt` |
+| `WORLDATLAS_PROJECT_ROOT` | Explicit repo root when installed as a non-editable wheel | Auto-detected |
+| `MEGASAM_PYTHON` | Python interpreter of the dedicated `mega_sam` env for `camera_error` | Active `python` |
+| `WORLDATLAS_HPSV3_BATCH_SIZE` | Frame batch size for `hpsv3_norm` (lower on `<80 GB` GPUs, e.g. `4`) | `20` |
+| `WORLDATLAS_QUALITY_BATCH_SIZE` | Frame batch size for `pyiqa` (`clipiqa+`, `laion_aes`, `musiq`) | `8` |
+| `WORLDATLAS_LOCAL_CHECKPOINT_CACHE` | Node-local fast scratch directory for staging large weights off NFS | `/dev/shm` → `$TMPDIR` |
+| `WORLDATLAS_SKIP_LOCAL_CHECKPOINT_COPY` | Set to `1` to read directly from `ckpt/` without node-local staging | Unset |
 
 ## 🎮 Evaluate Your Model
 
@@ -87,10 +178,10 @@ Reports land in `artifacts/benchmark/reports/<model>/` (`per_sample_scores.jsonl
 
 | Collection | Role |
 | --- | --- |
-| `video_static` | Real-video reference corpus for `jedi`, `fvmd`, and `trajan` |
-| `video_dynamic` | Real-video reference corpus for `jedi`, `fvmd`, and `trajan` |
+| `data/video/static` | Real-video reference corpus for `image_static` distribution metrics (`jedi`) |
+| `data/video/dynamic` | Real-video reference corpus for `image_dynamic` distribution metrics (`jedi`, `fvmd`) |
 
-These clips live under `data/video` and are indexed as `benchmark.reference_corpus`. Image-conditioned predictions are scored *against* that corpus.
+These clips live under `data/video` and are indexed solely as `benchmark.reference_corpus` (not as evaluation suites). Image-conditioned predictions are scored *against* that corpus.
 
 **Dimensions** (headline official metrics; full list on each dimension page)
 

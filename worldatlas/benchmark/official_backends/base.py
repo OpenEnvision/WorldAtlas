@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from worldatlas.common.checkpoints import checkpoint_path
+from worldatlas.common.checkpoints import checkpoint_path, project_root
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = project_root()
 
 
 def pair_batch_slices(pair_count: int, batch_size: int) -> list[tuple[int, int]]:

@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from worldatlas.benchmark.media import LoadedMedia, protocol_frame_details
+from worldatlas.benchmark.metric_errors import MetricLoadError
 from worldatlas.benchmark.metrics.base import Metric, normalize_score, resolve_metric_backend
 from worldatlas.benchmark.quality_backends import (
     HPSV3_DEFAULT_P1,
@@ -154,6 +155,8 @@ class PerceptualQualityMetric(Metric):
                     details=details,
                 )
             raise RuntimeError(f"unsupported quality backend resolved at runtime: {backend}")
+        except MetricLoadError:
+            raise
         except Exception as exc:  # pragma: no cover - backend-specific runtime failures
             return MetricOutput(
                 raw=None,
@@ -230,6 +233,8 @@ class ImageQualityMetric(Metric):
                 details=details,
                 eligibility_status="official",
             )
+        except MetricLoadError:
+            raise
         except Exception as exc:
             return MetricOutput(
                 raw=None,
@@ -332,22 +337,19 @@ class HPSv3NormMetric(Metric):
                 details=details,
                 eligibility_status="official",
             )
+        except MetricLoadError:
+            raise
         except ModuleNotFoundError as exc:
             log_exception(
                 "metric",
                 exc,
                 sample_id=sample.sample_id,
                 metric=self.name,
-                status="skip",
+                status="fail",
             )
-            return MetricOutput(
-                raw=None,
-                normalized=None,
-                backend=backend,
-                details=details,
-                eligibility_status="not_applicable",
-                error=f"{type(exc).__name__}: {exc}",
-            )
+            raise MetricLoadError(
+                f"HPSv3 backend dependency missing ({type(exc).__name__}: {exc})"
+            ) from exc
         except Exception as exc:
             log_exception(
                 "metric",

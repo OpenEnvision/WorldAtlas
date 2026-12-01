@@ -43,10 +43,17 @@ def configure_compiler(abi, compiler):
         return
     # This host's Red Hat devtoolset explicitly disables dual ABI even when
     # -D requests ABI 1. Reuse the installed CUDA-compatible GCC 12 toolchain.
-    bindir = Path(__file__).resolve().parents[5] / "envs/gen3c/bin"
-    cxx = bindir / "x86_64-conda-linux-gnu-g++"
-    cc = bindir / "x86_64-conda-linux-gnu-gcc"
-    if not cxx.is_file() or not cc.is_file() or not supports_abi(str(cxx)):
+    parents = Path(__file__).resolve().parents
+    bindir = (parents[5] / "envs/gen3c/bin") if len(parents) > 5 else None
+    cxx = (bindir / "x86_64-conda-linux-gnu-g++") if bindir is not None else None
+    cc = (bindir / "x86_64-conda-linux-gnu-gcc") if bindir is not None else None
+    if (
+        cxx is None
+        or cc is None
+        or not cxx.is_file()
+        or not cc.is_file()
+        or not supports_abi(str(cxx))
+    ):
         raise RuntimeError(
             f"FlashWorld requires a compiler supporting PyTorch C++ ABI {int(abi)}; {compiler} does not"
         )

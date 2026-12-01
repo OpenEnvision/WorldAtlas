@@ -119,9 +119,9 @@ def _prediction_window_start_ratio(sample: BenchmarkSample, prediction_path: Pat
         prediction_total = probe_media_frame_count(prediction_path, prediction_modality)
     except Exception:
         return 0.0
-    rollout_reference = max(int(round(reference_total * (1.0 - start_ratio))), 1)
-    if rollout_reference <= 0:
+    if reference_total <= 0:
         return 0.0
+    rollout_reference = max(int(round(reference_total * (1.0 - start_ratio))), 1)
     observed_ratio = float(prediction_total) / float(rollout_reference)
     full_ratio = 1.0 / max(1.0 - start_ratio, 1e-6)
     threshold = 1.0 + (full_ratio - 1.0) * 0.5
@@ -486,8 +486,8 @@ def apply_suite_level_metrics(
                             reason=reason,
                             sample_ids=sample_ids,
                         )
-                    else:
-                        group_results[task.label] = {"status": "not_applicable", "reason": reason}
+                        break
+                    group_results[task.label] = {"status": "not_applicable", "reason": reason}
                     continue
 
                 started_at = time.perf_counter()
@@ -502,6 +502,8 @@ def apply_suite_level_metrics(
                             config=config,
                             output_dir=output_dir,
                         )
+                except (MetricLoadError, CudaContextError):
+                    raise
                 except Exception as exc:  # pragma: no cover - optional heavy runtime failures
                     log_exception(
                         "suite_metric",
@@ -521,8 +523,8 @@ def apply_suite_level_metrics(
                             error=error,
                             sample_ids=prediction_sample_ids or sample_ids,
                         )
-                    else:
-                        group_results[task.label] = {"status": "failed", "error": error}
+                        break
+                    group_results[task.label] = {"status": "failed", "error": error}
                     continue
 
                 normalized = result.get("normalized")
@@ -546,8 +548,8 @@ def apply_suite_level_metrics(
                             error=error,
                             sample_ids=prediction_sample_ids or sample_ids,
                         )
-                    else:
-                        group_results[task.label] = {"status": "failed", "error": error}
+                        break
+                    group_results[task.label] = {"status": "failed", "error": error}
                     continue
 
                 log_progress(
@@ -650,9 +652,10 @@ def run_benchmark(
     selected_total = len(filtered_manifest)
     checkpoints = load_sample_checkpoint(checkpoint_path) if checkpoint_path is not None else {}
     from worldatlas.benchmark.integrity import sample_fingerprint, scoring_context
+    from worldatlas.common.checkpoints import project_root
 
     integrity_context = (
-        scoring_context(config, Path(__file__).resolve().parents[2], metric_names)
+        scoring_context(config, project_root(), metric_names)
         if checkpoint_path is not None
         else None
     )

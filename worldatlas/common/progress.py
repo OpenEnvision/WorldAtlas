@@ -129,12 +129,27 @@ def run_progress_subprocess(
     )
     chunks: list[str] = []
     stdout = process.stdout
-    if stdout is not None:
-        for line in stdout:
-            chunks.append(line)
-            print(line, end="", flush=True)
-        stdout.close()
-    code = process.wait()
+    try:
+        if stdout is not None:
+            for line in stdout:
+                chunks.append(line)
+                print(line, end="", flush=True)
+        code = process.wait()
+    except BaseException:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        raise
+    finally:
+        if stdout is not None:
+            try:
+                stdout.close()
+            except OSError:
+                pass
     output = "".join(chunks)
     completed = subprocess.CompletedProcess(argv, code, stdout=output, stderr="")
     if check and code != 0:

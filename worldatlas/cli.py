@@ -164,9 +164,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _parse_suites(raw: str | None) -> set[str] | None:
+    if not raw:
+        return None
+    items = {item.strip() for item in raw.split(",") if item.strip()}
+    return items or None
+
+
 def _resolve_memory_loops(value: str | None) -> tuple[str, ...]:
     """Interpret the ``--memory-loops`` selector into concrete loop identifiers."""
-    token = str(value or "default").strip().lower()
+    if value is None:
+        return DEFAULT_MEMORY_LOOPS
+    token = str(value).strip().lower()
     if token in {"none", "off", ""}:
         return ()
     if token == "default":
@@ -175,11 +184,12 @@ def _resolve_memory_loops(value: str | None) -> tuple[str, ...]:
 
 
 def _ensure_manifest(config, manifest_arg: str | None) -> Path:
-    manifest_path = (
-        Path(manifest_arg).resolve()
-        if manifest_arg
-        else config.paths.manifest_dir / "worldatlas_manifest.jsonl"
-    )
+    if manifest_arg:
+        manifest_path = Path(manifest_arg).resolve()
+        if not manifest_path.exists():
+            raise FileNotFoundError(f"manifest not found: {manifest_path}")
+        return manifest_path
+    manifest_path = config.paths.manifest_dir / "worldatlas_manifest.jsonl"
     if manifest_path.exists():
         return manifest_path
 
@@ -285,7 +295,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = load_config(Path(args.config))
         model_config = load_model_config(Path(args.model_config))
         manifest = load_manifest(_ensure_manifest(config, args.manifest))
-        suites = {item.strip() for item in args.suites.split(",")} if args.suites else None
+        suites = _parse_suites(args.suites)
         output_dir = (
             Path(args.output_dir).resolve()
             if args.output_dir
@@ -327,7 +337,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             ).resolve()
         )
-        suites = {item.strip() for item in args.suites.split(",")} if args.suites else None
+        suites = _parse_suites(args.suites)
         result = run_benchmark(
             config=config,
             manifest=manifest,
@@ -338,14 +348,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             suites=suites,
             limit=args.limit,
         )
-        print(json.dumps(result["run_manifest"], indent=2, ensure_ascii=False, default=str))
-        return 0
+        run_manifest = result["run_manifest"]
+        print(json.dumps(run_manifest, indent=2, ensure_ascii=False, default=str))
+        has_failures = bool(
+            run_manifest.get("reported_failures") or run_manifest.get("missing_predictions")
+        )
+        return 1 if has_failures else 0
 
     if args.command == "run-model":
         config = load_config(Path(args.config))
         model_config = load_model_config(Path(args.model_config))
         manifest = load_manifest(_ensure_manifest(config, args.manifest))
-        suites = {item.strip() for item in args.suites.split(",")} if args.suites else None
+        suites = _parse_suites(args.suites)
         predictions_root = (
             Path(args.predictions_root).resolve()
             if args.predictions_root
@@ -373,16 +387,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
             return 1
-        evaluation_manifest = load_manifest(
-            Path(generation_result["manifest"]["evaluation_manifest"])
-        )
+        generated_ids = {
+            record["sample_id"]
+            for record in generation_result["records"]
+            if record.get("status") in {"generated", "skipped_existing"}
+        }
+        evaluation_manifest = [
+            sample
+            for sample in load_manifest(Path(generation_result["manifest"]["evaluation_manifest"]))
+            if sample.sample_id in generated_ids
+        ]
         if not evaluation_manifest:
             raise ValueError("No samples were generated for the selected suites/shard")
         eval_config = apply_model_metric_overrides(config, model_config)
+        default_report_dir = config.paths.reports_dir / model_config.name
+        if args.num_shards > 1:
+            default_report_dir = default_report_dir / f"shard{args.shard_index}"
         output_dir = (
-            Path(args.output_dir).resolve()
-            if args.output_dir
-            else (config.paths.reports_dir / model_config.name).resolve()
+            Path(args.output_dir).resolve() if args.output_dir else default_report_dir.resolve()
         )
         evaluation_result = run_benchmark(
             config=eval_config,
@@ -393,18 +415,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             suites=None,
             limit=None,
         )
+        run_manifest = evaluation_result["run_manifest"]
         print(
             json.dumps(
                 {
                     "generation": generation_result["manifest"],
-                    "evaluation": evaluation_result["run_manifest"],
+                    "evaluation": run_manifest,
                 },
                 indent=2,
                 ensure_ascii=False,
                 default=str,
             )
         )
-        return 0
+        has_failures = bool(
+            run_manifest.get("reported_failures") or run_manifest.get("missing_predictions")
+        )
+        return 1 if has_failures else 0
 
 
 if __name__ == "__main__":

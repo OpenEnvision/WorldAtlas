@@ -12,9 +12,9 @@ import cv2
 import numpy as np
 
 from worldatlas.benchmark.metric_errors import MetricLoadError
-from worldatlas.common.checkpoints import checkpoint_path
+from worldatlas.common.checkpoints import checkpoint_path, project_root
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = project_root()
 DEFAULT_TAPNET_REPO_CANDIDATES = (PROJECT_ROOT / "thirdparty" / "tapnet",)
 AJ_THRESHOLDS = (1, 2, 4, 8, 16)
 _RUNTIME_CACHE: dict[tuple[str, str, str, int, int], dict[str, Any]] = {}

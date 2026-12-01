@@ -103,8 +103,10 @@ def preload_compiled_vipe_ext() -> Path | None:
     if so is None:
         return None
     stale_lock = so.parent / "lock"
-    if stale_lock.exists():
-        stale_lock.unlink()
+    try:
+        stale_lock.unlink(missing_ok=True)
+    except OSError:
+        pass
     # The JIT artifact exports PyInit_vipe_ext_jit. Load under that name, then
     # alias as vipe_ext so official vipe.ext skips cpp_extension.load.
     spec = importlib.util.spec_from_file_location("vipe_ext_jit", so)
@@ -172,12 +174,22 @@ def _install_vda_local_hub() -> Path:
         / "hub"
         / "checkpoints"
     )
+    from worldatlas.benchmark.local_checkpoints import exclusive_file_lock
+
     dest = hub / src.name
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.resolve() != src.resolve():
-        if dest.exists() or dest.is_symlink():
-            dest.unlink()
-        dest.symlink_to(src.resolve())
+    resolved_src = src.resolve()
+    if not dest.exists() or dest.resolve() != resolved_src:
+        lock_path = dest.parent / f".{src.name}.lock"
+        with exclusive_file_lock(lock_path):
+            if not dest.exists() or dest.resolve() != resolved_src:
+                tmp_path = dest.with_name(f".{src.name}.tmp.{os.getpid()}")
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                    tmp_path.symlink_to(resolved_src)
+                    os.replace(tmp_path, dest)
+                finally:
+                    tmp_path.unlink(missing_ok=True)
 
     original = torch.hub.load_state_dict_from_url
     if getattr(original, "_worldatlas_vipe_local", False):
@@ -186,10 +198,30 @@ def _install_vda_local_hub() -> Path:
     def _load(url, *args, **kwargs):
         name = str(url).rsplit("/", 1)[-1]
         cached = dest.parent / name
+        map_location = kwargs.get("map_location")
+        if map_location is None and len(args) >= 2:
+            map_location = args[1]
+        if map_location is None:
+            map_location = "cpu"
+        load_kwargs = {"map_location": map_location}
+        if "weights_only" in kwargs:
+            load_kwargs["weights_only"] = kwargs["weights_only"]
+        elif len(args) >= 6:
+            load_kwargs["weights_only"] = args[5]
+        else:
+            load_kwargs["weights_only"] = False
+
+        def _torch_load(path: Path):
+            try:
+                return torch.load(str(path), **load_kwargs)
+            except TypeError:
+                fallback = {k: v for k, v in load_kwargs.items() if k != "weights_only"}
+                return torch.load(str(path), **fallback)
+
         if cached.is_file():
-            return torch.load(str(cached), map_location=kwargs.get("map_location", "cpu"))
+            return _torch_load(cached)
         if "video_depth_anything" in name and src.is_file():
-            return torch.load(str(src), map_location=kwargs.get("map_location", "cpu"))
+            return _torch_load(src)
         return original(url, *args, **kwargs)
 
     _load._worldatlas_vipe_local = True  # type: ignore[attr-defined]

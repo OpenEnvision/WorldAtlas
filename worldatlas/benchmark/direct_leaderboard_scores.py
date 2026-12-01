@@ -250,6 +250,7 @@ def prepare_publication(payload, root=ROOT):
             if not stat or not (
                 input_matches(metric, row["scores"][metric], stat["report_normalized_mean"])
                 or matches(row["scores"][metric], stat["report_error_ref_mean"])
+                or matches(row["scores"][metric], stat["scored_mean"])
             ):
                 raise ValueError(f"Published input does not match report: {f}/{metric}")
             row.setdefault("score_details", {})[metric] = bind(

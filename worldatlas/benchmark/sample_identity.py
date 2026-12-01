@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -54,7 +55,11 @@ def prediction_relative_path(binding: dict[str, Any]) -> Path:
         raise ValueError("Prediction binding has no path")
     path = Path(binding["path"])
     if path.is_absolute():
+        if not binding.get("predictions_root"):
+            raise ValueError("Absolute prediction binding requires predictions_root")
         path = path.relative_to(Path(binding["predictions_root"]))
+    if ".." in path.parts:
+        raise ValueError(f"Prediction binding path escapes predictions_root: {binding['path']!r}")
     return path
 
 
@@ -104,6 +109,8 @@ def resolve_bound_prediction(sample: Any, predictions_root: Path) -> Path:
         raise ValueError(f"Prediction binding belongs to a different image: {sample.sample_id}")
     root = predictions_root.resolve()
     path = root / prediction_relative_path(binding)
+    if not Path(os.path.abspath(str(path))).is_relative_to(root):
+        raise ValueError(f"Bound prediction escapes predictions_root: {path}")
     if not path.is_file() or not path.stat().st_size:
         raise ValueError(f"Bound prediction is missing or empty: {path}")
     if file_sha256(path) != binding.get("prediction_sha256"):

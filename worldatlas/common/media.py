@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import math
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -25,9 +26,10 @@ class MediaProbeCache:
         if path.exists():
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
+            except (OSError, json.JSONDecodeError):
                 payload = {}
-            self._entries = payload.get("entries", {})
+            entries = payload.get("entries", {}) if isinstance(payload, dict) else {}
+            self._entries = entries if isinstance(entries, dict) else {}
 
     @staticmethod
     def _signature(path: Path) -> dict[str, int]:
@@ -55,10 +57,15 @@ class MediaProbeCache:
             del self._entries[key]
 
     def save(self) -> None:
-        """Save."""
+        """Atomically persist the media probe cache."""
         ensure_dir(self.path.parent)
         payload = {"entries": self._entries}
-        self.path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp_path = self.path.with_name(f".{self.path.name}.tmp.{os.getpid()}")
+        try:
+            tmp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp_path.replace(self.path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _safe_divide(left: float | int | None, right: float | int | None) -> float | None:
@@ -68,45 +75,91 @@ def _safe_divide(left: float | int | None, right: float | int | None) -> float |
 
 
 def _parse_fps(raw: str | None) -> float | None:
-    if not raw or raw in {"0/0", "N/A"}:
+    if not raw or str(raw).strip() in {"0/0", "N/A", ""}:
         return None
-    if "/" in raw:
-        numerator, denominator = raw.split("/", 1)
-        if float(denominator) == 0:
-            return None
-        return round(float(numerator) / float(denominator), 4)
-    return round(float(raw), 4)
+    text = str(raw).strip()
+    try:
+        if "/" in text:
+            numerator, denominator = text.split("/", 1)
+            denom = float(denominator)
+            if denom == 0.0:
+                return None
+            value = float(numerator) / denom
+        else:
+            value = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value <= 0.0:
+        return None
+    return round(value, 4)
+
+
+def _parse_duration(*candidates: Any) -> float | None:
+    for raw in candidates:
+        if raw is None:
+            continue
+        text = str(raw).strip()
+        if not text or text.upper() == "N/A":
+            continue
+        try:
+            value = float(text)
+        except ValueError:
+            continue
+        if math.isfinite(value) and value >= 0.0:
+            return round(value, 4)
+    return None
 
 
 def probe_image(path: Path) -> dict[str, Any]:
-    with Image.open(path) as image:
-        width, height = image.size
+    try:
+        with Image.open(path) as image:
+            width, height = image.size
+            return {
+                "width": width,
+                "height": height,
+                "aspect_ratio": _safe_divide(width, height),
+                "image_format": image.format,
+                "image_mode": image.mode,
+                "pixel_count": width * height,
+            }
+    except Exception as exc:
         return {
-            "width": width,
-            "height": height,
-            "aspect_ratio": _safe_divide(width, height),
-            "image_format": image.format,
-            "image_mode": image.mode,
-            "pixel_count": width * height,
+            "probe_error": f"{type(exc).__name__}: {exc}",
+            "width": None,
+            "height": None,
+            "aspect_ratio": None,
+            "image_format": None,
+            "image_mode": None,
+            "pixel_count": None,
         }
 
 
 def probe_video(path: Path) -> dict[str, Any]:
-    result = subprocess.run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_streams",
-            "-show_format",
-            "-of",
-            "json",
-            str(path),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_streams",
+                "-show_format",
+                "-of",
+                "json",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        return {
+            "probe_error": f"{type(exc).__name__}: {exc}",
+            "width": None,
+            "height": None,
+            "fps": None,
+            "duration_seconds": None,
+            "aspect_ratio": None,
+        }
     if result.returncode != 0:
         return {
             "probe_error": result.stderr.strip() or "ffprobe failed",
@@ -117,15 +170,32 @@ def probe_video(path: Path) -> dict[str, Any]:
             "aspect_ratio": None,
         }
 
-    payload = json.loads(result.stdout or "{}")
+    try:
+        payload = json.loads(result.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        return {
+            "probe_error": f"invalid ffprobe json: {exc}",
+            "width": None,
+            "height": None,
+            "fps": None,
+            "duration_seconds": None,
+            "aspect_ratio": None,
+        }
+    if not isinstance(payload, dict):
+        payload = {}
     stream = next(
-        (item for item in payload.get("streams", []) if item.get("codec_type") == "video"), {}
+        (
+            item
+            for item in payload.get("streams", [])
+            if isinstance(item, dict) and item.get("codec_type") == "video"
+        ),
+        {},
     )
     width = stream.get("width")
     height = stream.get("height")
-    duration_raw = stream.get("duration") or payload.get("format", {}).get("duration")
-    duration_seconds = round(float(duration_raw), 4) if duration_raw else None
-    fps = _parse_fps(stream.get("avg_frame_rate"))
+    fmt = payload.get("format") if isinstance(payload.get("format"), dict) else {}
+    duration_seconds = _parse_duration(stream.get("duration"), fmt.get("duration"))
+    fps = _parse_fps(stream.get("avg_frame_rate")) or _parse_fps(stream.get("r_frame_rate"))
 
     return {
         "width": width,

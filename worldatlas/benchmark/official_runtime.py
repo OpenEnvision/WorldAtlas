@@ -37,13 +37,14 @@ from worldatlas.common.checkpoints import (
     apply_checkpoint_env,
     checkpoint_env,
     filter_checkpoint_env_overrides,
+    project_root,
 )
 from worldatlas.common.progress import log_progress, run_progress_subprocess
 from worldatlas.common.video_io import declared_frame_count_off_by_one
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = project_root()
 THIRDPARTY_ROOT = PROJECT_ROOT / "thirdparty"
-OFFICIAL_BACKEND_ROOT = PROJECT_ROOT / "worldatlas" / "benchmark" / "official_backends"
+OFFICIAL_BACKEND_ROOT = Path(__file__).resolve().parent / "official_backends"
 OFFICIAL_BACKEND_PACKAGE = "worldatlas.benchmark.official_backends"
 OFFICIAL_RUNTIME_WORKER_ENV = "WORLDATLAS_OFFICIAL_RUNTIME_WORKER"
 
@@ -62,10 +63,6 @@ class MetricSourceLayout:
 
 
 OFFICIAL_IMPORT_TARGETS = {
-    "camera_error": (
-        "camera_error",
-        "CameraErrorMetric",
-    ),
     "reprojection_error": (
         "reprojection_error",
         "ReprojectionErrorMetric",
@@ -366,53 +363,56 @@ def _maybe_run_metric_in_subprocess(
         "--response",
         str(response_path),
     ]
+    keep_ipc = _coerce_runtime_bool((runtime or {}).get("keep_ipc"), default=False)
     try:
-        completed = run_progress_subprocess(
-            command,
-            cwd=str(PROJECT_ROOT),
-            env=_subprocess_runtime_env(runtime),
-            check=True,
-        )
-    except subprocess.CalledProcessError as exc:
-        stderr = (exc.stderr or "").strip()
-        stdout = (exc.stdout or "").strip()
-        error_parts = [f"official runtime subprocess failed for {metric_name}"]
-        if stderr:
-            error_parts.append(stderr)
-        if stdout:
-            error_parts.append(stdout)
-        raise RuntimeError(" | ".join(error_parts)) from exc
+        try:
+            completed = run_progress_subprocess(
+                command,
+                cwd=str(PROJECT_ROOT),
+                env=_subprocess_runtime_env(runtime),
+                check=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            stderr = (exc.stderr or "").strip()
+            stdout = (exc.stdout or "").strip()
+            error_parts = [f"official runtime subprocess failed for {metric_name}"]
+            if stderr:
+                error_parts.append(stderr)
+            if stdout:
+                error_parts.append(stdout)
+            raise RuntimeError(" | ".join(error_parts)) from exc
 
-    if not response_path.exists():
-        logs = " | ".join(
-            part
-            for part in ((completed.stderr or "").strip(), (completed.stdout or "").strip())
-            if part
-        )
-        raise RuntimeError(
-            f"official runtime subprocess did not write a response for {metric_name}: {logs}"
-        )
+        if not response_path.exists():
+            logs = " | ".join(
+                part
+                for part in ((completed.stderr or "").strip(), (completed.stdout or "").strip())
+                if part
+            )
+            raise RuntimeError(
+                f"official runtime subprocess did not write a response for {metric_name}: {logs}"
+            )
 
-    response = json.loads(response_path.read_text(encoding="utf-8"))
-    if not bool(response.get("ok")):
-        error_type = str(response.get("error_type") or "")
-        error = str(
-            response.get("error") or f"official runtime subprocess failed for {metric_name}"
-        )
-        traceback_text = str(response.get("traceback") or "").strip()
-        stderr = str(response.get("stderr") or "").strip()
-        stdout = str(response.get("stdout") or "").strip()
-        details = " | ".join(part for part in (error, traceback_text, stderr, stdout) if part)
-        if error_type == "MetricLoadError":
-            raise MetricLoadError(details)
-        if error_type == "CudaContextError":
-            raise CudaContextError(details)
-        raise RuntimeError(details)
+        response = json.loads(response_path.read_text(encoding="utf-8"))
+        if not bool(response.get("ok")):
+            error_type = str(response.get("error_type") or "")
+            error = str(
+                response.get("error") or f"official runtime subprocess failed for {metric_name}"
+            )
+            traceback_text = str(response.get("traceback") or "").strip()
+            stderr = str(response.get("stderr") or "").strip()
+            stdout = str(response.get("stdout") or "").strip()
+            details = " | ".join(part for part in (error, traceback_text, stderr, stdout) if part)
+            if error_type == "MetricLoadError":
+                raise MetricLoadError(details)
+            if error_type == "CudaContextError":
+                raise CudaContextError(details)
+            raise RuntimeError(details)
 
-    if not _coerce_runtime_bool((runtime or {}).get("keep_ipc"), default=False):
-        request_path.unlink(missing_ok=True)
-        response_path.unlink(missing_ok=True)
-    return dict(response["result"])
+        return dict(response["result"])
+    finally:
+        if not keep_ipc:
+            request_path.unlink(missing_ok=True)
+            response_path.unlink(missing_ok=True)
 
 
 @cache
@@ -719,9 +719,10 @@ def _resolve_runtime_executable(value: Any, default: Path | str) -> str:
         raise ValueError("runtime executable path is empty")
     path = Path(raw).expanduser()
     if path.is_absolute():
-        return str(path)
+        return os.path.abspath(str(path))
     if raw.startswith((".", "~")) or "/" in raw:
-        return str((PROJECT_ROOT / path).resolve())
+        # Preserve interpreter symlinks (e.g. venv/bin/python -> pyvenv.cfg).
+        return os.path.abspath(str(PROJECT_ROOT / path))
     return raw
 
 
@@ -772,8 +773,14 @@ def _run_megasam_tracking(
     if not path.exists():
         raise FileNotFoundError(f"prediction path does not exist: {path}")
 
-    default_python = PROJECT_ROOT.parent / "conda" / "envs" / "mega_sam" / "bin" / "python"
-    default_hf_home = PROJECT_ROOT.parent / "conda" / "hf-home"
+    cluster_python = PROJECT_ROOT.parent / "conda" / "envs" / "mega_sam" / "bin" / "python"
+    default_python = cluster_python if cluster_python.exists() else Path(sys.executable)
+    cluster_hf_home = PROJECT_ROOT.parent / "conda" / "hf-home"
+    default_hf_home = (
+        cluster_hf_home
+        if cluster_hf_home.is_dir()
+        else Path(checkpoint_env(create=False)["HF_HOME"])
+    )
     script_path = _resolve_runtime_path(
         runtime.get("megasam_runner"), PROJECT_ROOT / "scripts" / "run_megasam_video.py"
     )
@@ -1004,20 +1011,42 @@ def _select_gt_for_megasam(
 
 
 def _pose_vectors_to_camera_matrices(pose_vectors: np.ndarray) -> np.ndarray:
-    poses_np = np.asarray(pose_vectors, dtype=np.float32)
+    """Convert MegaSAM 7-DoF w2c poses ``[tx, ty, tz, qx, qy, qz, qw]`` to OpenCV c2w matrices."""
+    poses_np = np.asarray(pose_vectors, dtype=np.float64)
     if poses_np.ndim != 2 or poses_np.shape[1] != 7:
         raise ValueError(f"pose vectors must have shape (N, 7), got {poses_np.shape}")
-    try:
-        import torch  # noqa: PLC0415
-    except ModuleNotFoundError as exc:  # pragma: no cover - optional runtime dependency
-        raise ModuleNotFoundError("torch is required for MegaSAM camera_error") from exc
+    if not np.all(np.isfinite(poses_np)):
+        raise ValueError("pose vectors contain non-finite values")
 
-    with metric_runtime_context():
-        from lietorch import SE3  # noqa: PLC0415
+    translations = poses_np[:, :3]
+    quaternions = poses_np[:, 3:7]
+    norms = np.linalg.norm(quaternions, axis=1, keepdims=True)
+    valid = norms[:, 0] > 0.0
+    unit_q = np.zeros_like(quaternions)
+    unit_q[:, 3] = 1.0
+    if np.any(valid):
+        unit_q[valid] = quaternions[valid] / norms[valid]
 
-        # MegaSAM's demo exports camera-to-world poses as SE3(poses).inv().
-        cameras_pred = SE3(torch.as_tensor(poses_np)).inv().matrix()
-        return cameras_pred.detach().cpu().numpy().astype(np.float32)
+    qx, qy, qz, qw = unit_q[:, 0], unit_q[:, 1], unit_q[:, 2], unit_q[:, 3]
+    rot_w2c = np.empty((len(poses_np), 3, 3), dtype=np.float64)
+    rot_w2c[:, 0, 0] = 1.0 - 2.0 * (qy * qy + qz * qz)
+    rot_w2c[:, 0, 1] = 2.0 * (qx * qy - qz * qw)
+    rot_w2c[:, 0, 2] = 2.0 * (qx * qz + qy * qw)
+    rot_w2c[:, 1, 0] = 2.0 * (qx * qy + qz * qw)
+    rot_w2c[:, 1, 1] = 1.0 - 2.0 * (qx * qx + qz * qz)
+    rot_w2c[:, 1, 2] = 2.0 * (qy * qz - qx * qw)
+    rot_w2c[:, 2, 0] = 2.0 * (qx * qz - qy * qw)
+    rot_w2c[:, 2, 1] = 2.0 * (qy * qz + qx * qw)
+    rot_w2c[:, 2, 2] = 1.0 - 2.0 * (qx * qx + qy * qy)
+
+    # MegaSAM's demo exports camera-to-world poses as SE3(poses).inv().
+    rot_c2w = np.swapaxes(rot_w2c, 1, 2)
+    trans_c2w = -np.einsum("nij,nj->ni", rot_c2w, translations)
+
+    cameras_pred = np.broadcast_to(np.eye(4, dtype=np.float64), (len(poses_np), 4, 4)).copy()
+    cameras_pred[:, :3, :3] = rot_c2w
+    cameras_pred[:, :3, 3] = trans_c2w
+    return cameras_pred.astype(np.float32)
 
 
 def _score_camera_matrices(
@@ -1140,7 +1169,8 @@ def _materialize_video_frames(path: Path, frame_dir: Path, *, max_side: int | No
     if not capture.isOpened():
         raise RuntimeError(f"failed to open video: {path}")
     expected_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-    fps = float(capture.get(cv2.CAP_PROP_FPS))
+    raw_fps = float(capture.get(cv2.CAP_PROP_FPS))
+    fps = raw_fps if math.isfinite(raw_fps) and raw_fps > 0.0 else None
 
     frame_names: list[str] = []
     frame_index = 0
@@ -1383,69 +1413,6 @@ def inspect_official_metric_import(metric_name: str) -> dict[str, Any]:
         "class_name": class_name,
         "module": module_name,
         "source_file": str(module_path),
-    }
-
-
-def compute_camera_error(
-    prediction_path: str,
-    cameras_gt: np.ndarray,
-    scale: float,
-    normalization: dict[str, Any],
-    *,
-    frame_paths: list[str] | None = None,
-    runtime: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    delegated = _maybe_run_metric_in_subprocess(
-        "camera_error",
-        {
-            "prediction_path": prediction_path,
-            "cameras_gt": np.asarray(cameras_gt).tolist(),
-            "scale": float(scale),
-            "normalization": normalization,
-            "frame_paths": frame_paths,
-            "runtime": runtime,
-        },
-        runtime,
-    )
-    if delegated is not None:
-        return delegated
-    frame_paths = (
-        list(frame_paths) if frame_paths is not None else materialize_frame_paths(prediction_path)
-    )
-    try:
-        import torch
-    except ModuleNotFoundError as exc:  # pragma: no cover - optional runtime dependency
-        raise ModuleNotFoundError("torch is required for camera_error") from exc
-
-    with metric_runtime_context():
-        metric = _run_metric("camera_error")
-        _configure_droid_runtime(metric)
-        droid_details = _configure_droid_intrinsics(metric, frame_paths, runtime)
-        try:
-            score = metric._compute_scores(
-                frame_paths,
-                torch.as_tensor(np.asarray(cameras_gt)),
-                scale=scale,
-            )
-            alignment_details = dict(getattr(metric, "_alignment_details", {}))
-        finally:
-            del metric
-            _empty_cuda_cache()
-    raw_components = [float(score[0]), float(score[1])]
-    return {
-        "raw": {
-            "rotation_error": round(raw_components[0], 4),
-            "translation_error": round(raw_components[1], 4),
-        },
-        "normalized": normalize_official_score(raw_components, normalization),
-        "backend": "droid_slam",
-        "details": {
-            "frame_count": len(frame_paths),
-            "camera_scale": float(scale),
-            **droid_details,
-            **alignment_details,
-            **_native_score_details(raw_components),
-        },
     }
 
 
@@ -1823,8 +1790,9 @@ def compute_motion_accuracy(
     with Image.open(frame_paths[0]) as first_frame:
         target_size = first_frame.size
     capture = cv2.VideoCapture(prediction_path)
-    native_fps = float(capture.get(cv2.CAP_PROP_FPS))
+    raw_native_fps = float(capture.get(cv2.CAP_PROP_FPS))
     capture.release()
+    native_fps = raw_native_fps if math.isfinite(raw_native_fps) and raw_native_fps > 0.0 else None
     cache_instance = _coerce_runtime_bool((runtime or {}).get("cache_instance"), default=False)
     with metric_runtime_context():
         metric = _run_metric_instance("motion_accuracy", generate_type, runtime=runtime)
@@ -1881,7 +1849,6 @@ def compute_motion_accuracy(
 
 __all__ = [
     "OFFICIAL_METRIC_NAMES",
-    "compute_camera_error",
     "compute_camera_error_megasam",
     "compute_camera_error_megasam_native_intended",
     "compute_motion_accuracy",

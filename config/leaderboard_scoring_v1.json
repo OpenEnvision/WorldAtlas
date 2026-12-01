@@ -70,9 +70,15 @@
       "higher": true
     },
     "hpsv3_norm": {
-      "kind": "linear",
+      "kind": "mean_raw_then_display",
+      "policy": "config/leaderboard_hpsv3_scoring_v1.json",
+      "official_percentiles": [
+        5.21,
+        8.66
+      ],
       "lower": -0.2,
       "upper": 0.55,
+      "storage_decimals": 4,
       "higher": true
     },
     "image_quality": {
@@ -106,6 +112,12 @@
       "higher": true
     },
     "keystroke_strict_action_accuracy": {
+      "kind": "linear",
+      "lower": 0.0,
+      "upper": 1.0,
+      "higher": true
+    },
+    "keystroke_traj_score": {
       "kind": "linear",
       "lower": 0.0,
       "upper": 1.0,

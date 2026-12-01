@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from worldatlas.benchmark.media import LoadedMedia
+from worldatlas.benchmark.metric_errors import MetricLoadError
 from worldatlas.benchmark.metrics.base import Metric, normalize_score, resolve_metric_backend
 from worldatlas.benchmark.reconstruction_consistency_backend import (
     DEFAULT_RECONSTRUCTION_BACKEND,
@@ -219,6 +220,8 @@ class ReconstructionConsistencyMetric(Metric):
                 eligibility_status=eligibility_status,
                 error=payload.get("error"),
             )
+        except MetricLoadError:
+            raise
         except Exception as exc:  # pragma: no cover - backend-specific runtime failures
             return MetricOutput(
                 raw=None,

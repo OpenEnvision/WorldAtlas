@@ -12,7 +12,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import OpenEXR
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 REQUIRED_SIDECAR_FILES = (
@@ -159,12 +158,24 @@ def read_vipe_camera_types(path: Path, indices: np.ndarray) -> dict[int, str]:
 def list_vipe_depth_indices(path: Path) -> list[int]:
     """Read ViPE depth frame indices without decoding the EXR payloads."""
 
+    indices: list[int] = []
     with zipfile.ZipFile(path, "r") as archive:
-        return [int(Path(name).stem) for name in sorted(archive.namelist())]
+        for info in sorted(archive.infolist(), key=lambda item: item.filename):
+            if info.is_dir():
+                continue
+            member_path = Path(info.filename)
+            if member_path.name.startswith(".") or "__MACOSX" in member_path.parts:
+                continue
+            stem = member_path.stem
+            if not stem.isdigit():
+                continue
+            indices.append(int(stem))
+    return indices
 
 
 def read_vipe_depth_frame(archive: zipfile.ZipFile, member_name: str) -> np.ndarray:
     """Decode one zipped ViPE EXR depth frame as float32 metric depth."""
+    import OpenEXR
 
     with archive.open(member_name) as handle:
         exr = OpenEXR.InputFile(handle)

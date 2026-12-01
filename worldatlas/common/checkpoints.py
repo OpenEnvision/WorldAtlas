@@ -19,7 +19,34 @@ CHECKPOINT_ENV_KEYS = (
 CHECKPOINT_ROOT_ENV = "WORLDATLAS_CHECKPOINT_ROOT"
 CHECKPOINT_CACHE_ROOT_ENV = "WORLDATLAS_CHECKPOINT_CACHE_ROOT"
 LEGACY_WORKSPACE_ROOT_ENV = "WORLDATLAS_LEGACY_WORKSPACE_ROOT"
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT_ENV = "WORLDATLAS_PROJECT_ROOT"
+_PACKAGE_PARENT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _looks_like_project_root(candidate: Path) -> bool:
+    return (candidate / "config" / "benchmark.yaml").is_file() or (
+        candidate / "pyproject.toml"
+    ).is_file()
+
+
+def _discover_project_root() -> Path:
+    raw = os.environ.get(PROJECT_ROOT_ENV, "").strip()
+    if raw:
+        return Path(os.path.abspath(str(Path(raw).expanduser())))
+    if _looks_like_project_root(_PACKAGE_PARENT_ROOT):
+        return _PACKAGE_PARENT_ROOT
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None
+    if cwd is not None:
+        for candidate in (cwd, *cwd.parents):
+            if _looks_like_project_root(candidate):
+                return candidate
+    return _PACKAGE_PARENT_ROOT
+
+
+PROJECT_ROOT = _discover_project_root()
 CANONICAL_CHECKPOINT_ROOT = PROJECT_ROOT / "ckpt"
 HF_REPO_SUBPATHS: dict[str, tuple[str, ...]] = {
     "depth-anything/DA3-GIANT": ("DA3-GIANT",),
@@ -55,12 +82,12 @@ class CheckpointCacheEnv:
 
 def project_root() -> Path:
     """Return the WorldAtlas repository root used for all relative path resolution."""
-    return PROJECT_ROOT
+    return _discover_project_root()
 
 
 def workspace_root() -> Path:
     """Return the workspace root that contains this WorldAtlas checkout."""
-    return PROJECT_ROOT.parent.parent
+    return project_root().parent
 
 
 def legacy_workspace_root() -> Path | None:
@@ -97,9 +124,11 @@ def rehome_legacy_workspace_path(value: str | os.PathLike[str] | None) -> Path |
         relative = path.relative_to(legacy_root)
     except ValueError:
         return path
-    remapped = _lexical_abspath(workspace_root() / relative)
-    if remapped.exists():
-        return remapped
+    root = project_root()
+    for candidate_root in (root.parent, root, root.parent.parent):
+        remapped = _lexical_abspath(candidate_root / relative)
+        if remapped.exists():
+            return remapped
     return path
 
 
@@ -118,7 +147,7 @@ def checkpoint_root(*, create: bool = True) -> Path:
 
 def canonical_checkpoint_root() -> Path:
     """Return the user-facing canonical checkpoint root path."""
-    return CANONICAL_CHECKPOINT_ROOT
+    return project_root() / "ckpt"
 
 
 def _configured_checkpoint_root() -> Path | None:
@@ -127,21 +156,22 @@ def _configured_checkpoint_root() -> Path | None:
         return None
     path = Path(raw).expanduser()
     if not path.is_absolute():
-        path = PROJECT_ROOT / path
+        path = project_root() / path
     return Path(os.path.abspath(str(path)))
 
 
 def _active_checkpoint_root() -> Path:
-    return _configured_checkpoint_root() or CANONICAL_CHECKPOINT_ROOT
+    return _configured_checkpoint_root() or canonical_checkpoint_root()
 
 
 def _allowed_checkpoint_roots() -> tuple[Path, ...]:
+    root_dir = project_root()
     roots: list[Path] = []
     for candidate in (
         _configured_checkpoint_root(),
-        CANONICAL_CHECKPOINT_ROOT,
-        PROJECT_ROOT.parent / "ckpt",
-        PROJECT_ROOT.parent / "ckpts",
+        canonical_checkpoint_root(),
+        root_dir.parent / "ckpt",
+        root_dir.parent / "ckpts",
     ):
         if candidate is None:
             continue
@@ -268,9 +298,10 @@ def _hf_snapshot_dir(cache_root: Path) -> Path | None:
     refs_main = cache_root / "refs" / "main"
     if refs_main.is_file():
         revision = refs_main.read_text(encoding="utf-8").strip()
-        snapshot_dir = cache_root / "snapshots" / revision
-        if snapshot_dir.is_dir():
-            return snapshot_dir
+        if revision:
+            snapshot_dir = cache_root / "snapshots" / revision
+            if snapshot_dir.is_dir():
+                return snapshot_dir
     snapshots_root = cache_root / "snapshots"
     if not snapshots_root.is_dir():
         return None
@@ -304,7 +335,7 @@ def checkpoint_cache_env(*, create: bool = True) -> CheckpointCacheEnv:
 def _checkpoint_cache_env_for_root(root: Path, *, create: bool = True) -> CheckpointCacheEnv:
     root = root.expanduser()
     if not root.is_absolute():
-        root = PROJECT_ROOT / root
+        root = project_root() / root
     root = Path(os.path.abspath(str(root)))
     if create:
         root.mkdir(parents=True, exist_ok=True)

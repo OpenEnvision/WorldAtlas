@@ -16,10 +16,6 @@ from groundingdino.models import build_model
 from groundingdino.util.slconfig import SLConfig
 from groundingdino.util.utils import clean_state_dict, get_phrases_from_posmap
 
-# Load spaCy's small English model
-# make sure to run: python -m spacy download en_core_web_sm
-import spacy
-
 from worldatlas.benchmark.official_backends.base import (
     BaseMetric,
     official_checkpoint_path,
@@ -40,7 +36,17 @@ from worldatlas.benchmark.mask_geometry import (
 
 
 install_sea_raft_compat()
-nlp = spacy.load("en_core_web_sm")
+_SPACY_NLP = None
+
+
+def _get_spacy_nlp():
+    """Lazily load spaCy's English model only when T2V noun-phrase extraction runs."""
+    global _SPACY_NLP
+    if _SPACY_NLP is None:
+        import spacy
+
+        _SPACY_NLP = spacy.load("en_core_web_sm")
+    return _SPACY_NLP
 
 
 def mask_resize(mask, target_size):
@@ -77,7 +83,10 @@ def load_model(model_config_path, model_checkpoint_path, bert_base_uncased_path,
     args.device = device
     args.bert_base_uncased_path = bert_base_uncased_path
     model = build_model(args)
-    checkpoint = torch.load(model_checkpoint_path, map_location="cpu")
+    try:
+        checkpoint = torch.load(model_checkpoint_path, map_location="cpu", weights_only=False)
+    except TypeError:
+        checkpoint = torch.load(model_checkpoint_path, map_location="cpu")
     load_res = model.load_state_dict(clean_state_dict(checkpoint["model"]), strict=False)
     print(load_res)
     _ = model.eval()
@@ -134,7 +143,7 @@ def standardize_string(s):
 
 
 def extract_noun_adjective(phrase):
-    doc = nlp(phrase)
+    doc = _get_spacy_nlp()(phrase)
     adjectives = []
     nouns = []
 

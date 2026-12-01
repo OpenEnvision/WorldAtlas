@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -45,16 +46,21 @@ def _record_files_in_directory(directory: str, mtime_ns: int) -> tuple[Path, ...
 def _candidate_record_files(prediction_path: Path) -> list[Path]:
     """Search parent directories for generation_records JSONL sidecars."""
     directories: list[Path] = []
-    current = prediction_path.resolve().parent
-    for _ in range(3):
-        directories.append(current)
-        if current.parent == current:
-            break
-        current = current.parent
+    for start in (
+        Path(os.path.abspath(str(prediction_path))).parent,
+        prediction_path.resolve().parent,
+    ):
+        current = start
+        for _ in range(3):
+            directories.append(current)
+            if current.parent == current:
+                break
+            current = current.parent
 
     files: list[Path] = []
     for directory in dict.fromkeys(directories):
-        files.extend(_record_files_in_directory(str(directory), directory.stat().st_mtime_ns))
+        if directory.is_dir():
+            files.extend(_record_files_in_directory(str(directory), directory.stat().st_mtime_ns))
     return files
 
 
@@ -116,9 +122,19 @@ def _find_generation_record(
         record = dict(record)
         if not binding.get("predictions_root") or not binding.get("path"):
             return record
-        # Action sidecars travel with the prediction directory.
+        # Action sidecars travel with the prediction directory (preserve symlink parent).
         relative_video = prediction_relative_path(binding)
-        root = prediction_path.resolve().parents[len(relative_video.parts) - 1]
+        depth = len(relative_video.parts) - 1
+        lexical_prediction = Path(os.path.abspath(str(prediction_path)))
+        if depth < len(lexical_prediction.parents):
+            root = lexical_prediction.parents[depth]
+        else:
+            resolved_prediction = prediction_path.resolve()
+            root = (
+                resolved_prediction.parents[depth]
+                if depth < len(resolved_prediction.parents)
+                else resolved_prediction.parent
+            )
         old_root = Path(binding["predictions_root"])
         for key in ("prediction_path", "output_path", "action_spec_path"):
             if record.get(key):

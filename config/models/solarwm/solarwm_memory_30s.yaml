@@ -52,9 +52,8 @@ model:
     track: memory_loop
     memory_roster_key: solarwm
     derived_from: solarwm.yaml
-    memory_notes: The released Stage2 SGF route uses bounded-window autoregressive generation. A 960-frame
-      camera source yields 957 model frames and SolarWM's official camera publication pads the final frame
-      to preserve the full 60-second trajectory.
+    memory_notes: The released Stage2 SGF route uses bounded-window autoregressive generation; SolarWM's
+      official camera publication pads the final frame to preserve the full 30-second trajectory.
     memory_duration_seconds: 30
     memory_reference_duration_seconds: 60
     memory_reference_config: solarwm_memory.yaml

@@ -89,7 +89,7 @@ def _load_reference_style_backend() -> tuple[str, Any, Any, str] | None:
         return None
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    image_size = 512 if device == "cuda" else 128
+    image_size = 512
     preprocessing = transforms.Compose(
         [
             transforms.Resize((image_size, image_size)),

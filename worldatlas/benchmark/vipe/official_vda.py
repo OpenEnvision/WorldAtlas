@@ -69,7 +69,10 @@ class ArenaVideoDepthAnythingModel:
         weight = Path(weights_path).expanduser() if weights_path else vda_checkpoint_path()
         if not weight.is_file() or weight.stat().st_size <= 0:
             raise MetricLoadError(f"Video-Depth-Anything weight missing: {weight}")
-        state = torch.load(str(weight), map_location="cpu")
+        try:
+            state = torch.load(str(weight), map_location="cpu", weights_only=False)
+        except TypeError:
+            state = torch.load(str(weight), map_location="cpu")
         self.model.load_state_dict(state, strict=True)
         self.model.cuda().eval()
 

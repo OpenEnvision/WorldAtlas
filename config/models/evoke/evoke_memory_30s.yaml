@@ -90,8 +90,8 @@ model:
     track: memory_loop
     memory_roster_key: evoke
     derived_from: evoke.yaml
-    memory_notes: Chunk expansion now repeats whole laps, so the 36-frame chunks cover 60 s without unbalancing
-      the forward and reverse legs of a retrace loop.
+    memory_notes: Chunk expansion repeats whole laps, so the 36-frame chunks cover the 30 s budget without unbalancing
+      the forward and reverse legs of a retrace loop (derived from the 60 s reference config).
     memory_duration_seconds: 30
     memory_reference_duration_seconds: 60
     memory_reference_config: evoke_memory.yaml

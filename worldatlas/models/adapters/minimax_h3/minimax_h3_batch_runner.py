@@ -33,8 +33,6 @@ from worldatlas.models.adapters.batch_runner_common import (
 _SUITE_DEFAULT_TASK = {
     "image_static": "fl2va",
     "image_dynamic": "fl2va",
-    "video_static": "ref2va",
-    "video_dynamic": "ref2va",
 }
 _VALID_TASKS = {"t2va", "fl2va", "ref2va"}
 _TASK_MODEL_VARIANT = {

@@ -450,14 +450,14 @@ def _camera_token_intent(token: str, *, source: str = "camera_path") -> NativeMo
     if token == "orbit_left":
         return NativeMotionIntent(
             label=token,
-            rotation=(-1.0, 0.0, 0.0),
+            rotation=(1.0, 0.0, 0.0),
             perspective="third_person",
             source=source,
         )
     if token == "orbit_right":
         return NativeMotionIntent(
             label=token,
-            rotation=(1.0, 0.0, 0.0),
+            rotation=(-1.0, 0.0, 0.0),
             perspective="third_person",
             source=source,
         )
@@ -602,15 +602,25 @@ def _estimate_orbit_radius(pred_turn: np.ndarray) -> float | None:
 
 
 def _look_at_pose(position: np.ndarray, target: np.ndarray) -> np.ndarray:
-    forward = target - position
-    forward = forward / (np.linalg.norm(forward) + 1e-8)
-    world_up = np.asarray([0.0, 1.0, 0.0], dtype=np.float64)
-    right = np.cross(forward, world_up)
-    right = right / (np.linalg.norm(right) + 1e-8)
-    up = np.cross(right, forward)
+    """Build a right-handed OpenCV camera-to-world pose (+X right, +Y down, +Z forward)."""
+    forward = np.asarray(target - position, dtype=np.float64)
+    forward_norm = float(np.linalg.norm(forward))
+    forward = (
+        forward / forward_norm
+        if forward_norm > 1e-8
+        else np.asarray([0.0, 0.0, 1.0], dtype=np.float64)
+    )
+    world_down = np.asarray([0.0, 1.0, 0.0], dtype=np.float64)
+    right = np.cross(world_down, forward)
+    right_norm = float(np.linalg.norm(right))
+    if right_norm <= 1e-8:
+        right = np.cross(np.asarray([0.0, 0.0, 1.0], dtype=np.float64), forward)
+        right_norm = float(np.linalg.norm(right))
+    right = right / max(right_norm, 1e-8)
+    down = np.cross(forward, right)
     pose = np.eye(4, dtype=np.float32)
     pose[:3, 0] = right.astype(np.float32)
-    pose[:3, 1] = up.astype(np.float32)
+    pose[:3, 1] = down.astype(np.float32)
     pose[:3, 2] = forward.astype(np.float32)
     pose[:3, 3] = position.astype(np.float32)
     return pose

@@ -23,7 +23,6 @@ model:
     require_persistent_batch: true
     # WorldAtlas suite -> MiniMax H3 task is resolved in the runner:
     #   image_static / image_dynamic -> fl2va (first-frame-to-video)
-    #   video_static / video_dynamic -> ref2va (reference-to-video)
     # Set `task` here to force one native task for every sample (t2va/fl2va/ref2va).
     # task: t2va
     num_gpus: 4

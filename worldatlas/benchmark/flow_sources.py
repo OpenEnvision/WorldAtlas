@@ -8,7 +8,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+from worldatlas.common.checkpoints import project_root
+
+PROJECT_ROOT = project_root()
 
 
 def resolve_amt_root() -> Path:

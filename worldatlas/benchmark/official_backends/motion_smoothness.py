@@ -35,7 +35,11 @@ class MotionSmoothnessMetric(BaseMetric):
         super().__init__()
         try:
             model = Model(-1)
-            checkpoint = torch.load(official_checkpoint_path("VFIMamba.pkl"), map_location="cpu")
+            ckpt_path = official_checkpoint_path("VFIMamba.pkl")
+            try:
+                checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+            except TypeError:
+                checkpoint = torch.load(ckpt_path, map_location="cpu")
             model.net.load_state_dict(convert(checkpoint), strict=True)
             model.eval()
             model.device()
@@ -64,8 +68,8 @@ class MotionSmoothnessMetric(BaseMetric):
             I0 = cv2.imread(image1)
             I2 = cv2.imread(image2)
 
-            I0_ = (torch.tensor(I0.transpose(2, 0, 1)).cuda() / 255.0).unsqueeze(0)
-            I2_ = (torch.tensor(I2.transpose(2, 0, 1)).cuda() / 255.0).unsqueeze(0)
+            I0_ = (torch.tensor(I0.transpose(2, 0, 1)).to(self._device) / 255.0).unsqueeze(0)
+            I2_ = (torch.tensor(I2.transpose(2, 0, 1)).to(self._device) / 255.0).unsqueeze(0)
 
             padder = InputPadder(I0_.shape, divisor=32)
             I0_, I2_ = padder.pad(I0_, I2_)
@@ -100,6 +104,11 @@ class MotionSmoothnessMetric(BaseMetric):
             scores_lpips.append(lpips_score)
             scores_mse.append(mse_score)
         print("=========================Done=========================")
+
+        if not scores_ssim:
+            raise ValueError(
+                f"Motion smoothness requires at least 3 rendered frames, got {len(rendered_images)}"
+            )
 
         score_ssim = sum(scores_ssim) / len(scores_ssim)
         score_lpips = sum(scores_lpips) / len(scores_lpips)

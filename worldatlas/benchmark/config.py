@@ -25,10 +25,8 @@ class BenchmarkPaths:
 
 
 DEFAULT_DERIVED_AGGREGATION_WEIGHTS: dict[str, float] = {
-    "image_static": 0.15,
-    "image_dynamic": 0.15,
-    "video_static": 0.30,
-    "video_dynamic": 0.40,
+    "image_static": 0.50,
+    "image_dynamic": 0.50,
 }
 
 
@@ -84,8 +82,6 @@ class BenchmarkConfig:
     normalization: dict[str, dict[str, Any]]
     metric_runtime: dict[str, dict[str, Any]] = field(default_factory=dict)
     require_verified_image_bindings: bool = False
-    dynamic_prefix_ratio: float = 0.25
-    dynamic_prefix_min_frames: int = 4
     aggregation: BenchmarkAggregationConfig = field(default_factory=BenchmarkAggregationConfig)
     planned_counts: dict[str, int | None] = field(default_factory=dict)
     protocol: BenchmarkProtocolConfig = field(default_factory=BenchmarkProtocolConfig)
@@ -150,8 +146,6 @@ def load_config(path: Path) -> BenchmarkConfig:
             for value in benchmark_payload.get("anchor_positions", [0.0, 0.3333, 0.6667, 1.0])
         ],
         motion_frame_count=int(benchmark_payload.get("motion_frame_count", 12)),
-        dynamic_prefix_ratio=float(benchmark_payload.get("dynamic_prefix_ratio", 0.25)),
-        dynamic_prefix_min_frames=int(benchmark_payload.get("dynamic_prefix_min_frames", 4)),
         metrics_by_suite={
             key: [str(metric) for metric in value]
             for key, value in benchmark_payload.get("metrics_by_suite", {}).items()

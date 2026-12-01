@@ -474,7 +474,7 @@ def _hpsv3_checkout_root(candidate: Path) -> Path | None:
 
 def _resolve_hpsv3_root(root_path: str | os.PathLike[str] | None = None) -> Path | None:
     candidates: list[Path] = []
-    explicit = _resolve_local_path(root_path or os.environ.get("HPSV3_ROOT"))
+    explicit = _resolve_local_path(root_path)
     if explicit is not None:
         candidates.append(explicit)
     candidates.extend(

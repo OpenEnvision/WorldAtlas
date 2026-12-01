@@ -1,0 +1,49 @@
+# Base Python dependencies for the WorldAtlas GPU evaluation environment.
+#
+# Installation steps:
+#   1. Install PyTorch + torchvision matching your CUDA toolkit FIRST, e.g.:
+#        pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+#   2. Install WorldAtlas and these GPU eval dependencies:
+#        pip install -r requirements/eval-gpu.txt -e .
+#   3. Distribution/trajectory metrics (fvmd, jedi, trajan) use the separate
+#      JAX constraint file: requirements/metrics-cu121.txt.
+#   4. Metrics with custom CUDA/C++ extensions (DROID-SLAM, mega-sam/base,
+#      sam2, GroundingDINO, FeatUp, VFIMamba, vipe) require building their
+#      checkouts under thirdparty/ (or ckpt/mhamilton723--FeatUp). See
+#      thirdparty/README.md for exact per-metric build commands.
+
+# Keep NumPy on 1.26.x for binary compatibility with PyTorch CUDA extensions,
+# pyiqa/imgaug, DROID-SLAM, GroundingDINO, ViPE, and the JAX metrics overlay.
+numpy>=1.26.0,<2.0
+
+# Core model loading, transformers, vision, and download helpers
+huggingface-hub>=0.24
+safetensors>=0.4.3
+transformers>=4.45
+timm>=0.9.16
+einops>=0.7
+torchmetrics>=1.4
+tqdm>=4.66
+packaging>=23.0
+gdown>=5.1
+
+# Quality, perceptual, HPSv3 (thirdparty/HPSv3), scene-cut, and caption-parsing metrics
+pyiqa>=0.1.12
+accelerate>=0.20
+peft>=0.8
+qwen-vl-utils>=0.0.8
+trl>=0.7
+scenedetect>=0.6.4
+spacy>=3.7
+
+# Memory-track ViPE sidecar I/O (memory_loop)
+OpenEXR>=3.2
+
+# ---------------------------------------------------------------------------
+# Optional / metric-specific installs (install only when evaluating these):
+#   - motion_smoothness: pip install mamba-ssm causal-conv1d  (match PyTorch + CUDA)
+#   - reprojection_error: pip install torch-scatter + build thirdparty/DROID-SLAM
+#   - camera_error:      dedicated mega_sam env (set MEGASAM_PYTHON)
+#   - memory_loop ViPE:  install thirdparty/vipe (vipe_ext) + geocalib
+#   - experimental:      pip install dreamsim
+#   - segment_continuity (TF weight conversion only): tensorflow==2.1 in a separate env

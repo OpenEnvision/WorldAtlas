@@ -2,17 +2,65 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
+from functools import lru_cache
 from typing import Any
 
+from worldatlas.benchmark import hpsv3_leaderboard_scores
 from worldatlas.benchmark.metrics.catalog import METRIC_DIMENSIONS
 from worldatlas.benchmark.schemas import SampleScore
+from worldatlas.common.checkpoints import project_root
+
+_HPSV3_METRIC = hpsv3_leaderboard_scores.METRIC
+
+
+@lru_cache(maxsize=1)
+def _hpsv3_policy() -> dict[str, Any]:
+    for root in (project_root(), hpsv3_leaderboard_scores.ROOT):
+        candidate = root / hpsv3_leaderboard_scores.POLICY_FILE
+        if candidate.is_file():
+            return hpsv3_leaderboard_scores.read(candidate)
+    return {
+        "official_percentiles": [5.21, 8.66],
+        "display_lower": -0.20,
+        "display_upper": 0.55,
+        "storage_decimals": 4,
+    }
+
+
+def _hpsv3_eligible_raw(output: Any) -> float | None:
+    raw = getattr(output, "raw", None)
+    if not hpsv3_leaderboard_scores.finite(raw) or not 0.0 <= float(raw) <= 1.0:
+        return None
+    percentiles = (getattr(output, "details", None) or {}).get("hpsv3_normalization_percentiles")
+    expected = _hpsv3_policy().get("official_percentiles")
+    if percentiles is not None and expected is not None and list(percentiles) != list(expected):
+        return None
+    return float(raw)
 
 
 def _mean(values: list[float]) -> float | None:
     if not values:
         return None
     return round(sum(values) / len(values), 4)
+
+
+def _summarize_metric_bucket(
+    metric_name: str,
+    normalized_values: list[float],
+    raw_values: list[float | None] | None = None,
+) -> float | None:
+    if (
+        metric_name == _HPSV3_METRIC
+        and raw_values is not None
+        and len(raw_values) == len(normalized_values)
+        and raw_values
+        and all(value is not None for value in raw_values)
+    ):
+        mean_raw = math.fsum(raw_values) / len(raw_values)
+        return hpsv3_leaderboard_scores.score_mean(mean_raw, _hpsv3_policy())
+    return _mean(normalized_values)
 
 
 def _flatten_metric_summary(
@@ -39,9 +87,17 @@ def _flatten_dimension_summary(
 
 def _summarize_metric_values(
     metric_values: dict[str, dict[str, list[float]]],
+    raw_values: dict[str, dict[str, list[float | None]]] | None = None,
 ) -> dict[str, dict[str, float | None]]:
     return {
-        suite: {metric_name: _mean(values) for metric_name, values in metric_map.items()}
+        suite: {
+            metric_name: _summarize_metric_bucket(
+                metric_name,
+                values,
+                (raw_values or {}).get(suite, {}).get(metric_name),
+            )
+            for metric_name, values in metric_map.items()
+        }
         for suite, metric_map in metric_values.items()
         if metric_map
     }
@@ -92,7 +148,13 @@ def aggregate_results(sample_scores: list[SampleScore]) -> dict[str, Any]:
     official_metric_values: dict[str, dict[str, list[float]]] = defaultdict(
         lambda: defaultdict(list)
     )
+    official_metric_raws: dict[str, dict[str, list[float | None]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
     diagnostic_metric_values: dict[str, dict[str, list[float]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    diagnostic_metric_raws: dict[str, dict[str, list[float | None]]] = defaultdict(
         lambda: defaultdict(list)
     )
     failure_values: dict[str, dict[str, dict[str, Any]]] = defaultdict(
@@ -120,6 +182,12 @@ def aggregate_results(sample_scores: list[SampleScore]) -> dict[str, Any]:
         "scene": defaultdict(lambda: defaultdict(lambda: defaultdict(list))),
         "motion_category": defaultdict(lambda: defaultdict(lambda: defaultdict(list))),
     }
+    domain_raws = {
+        "style": defaultdict(lambda: defaultdict(lambda: defaultdict(list))),
+        "environment": defaultdict(lambda: defaultdict(lambda: defaultdict(list))),
+        "scene": defaultdict(lambda: defaultdict(lambda: defaultdict(list))),
+        "motion_category": defaultdict(lambda: defaultdict(lambda: defaultdict(list))),
+    }
 
     for sample in sample_scores:
         for metric_name, output in sample.metrics.items():
@@ -141,34 +209,46 @@ def aggregate_results(sample_scores: list[SampleScore]) -> dict[str, Any]:
                 if len(failure_entry["sample_ids"]) < 5:
                     failure_entry["sample_ids"].append(sample.sample_id)
                 continue
+            hpsv3_raw = _hpsv3_eligible_raw(output) if metric_name == _HPSV3_METRIC else None
             if output.eligibility_status == "official":
                 official_metric_values[sample.suite][metric_name].append(output.normalized)
-                if sample.style:
-                    domain_values["style"][sample.style][sample.suite][metric_name].append(
-                        output.normalized
-                    )
-                if sample.environment:
-                    domain_values["environment"][sample.environment][sample.suite][
-                        metric_name
-                    ].append(output.normalized)
-                if sample.scene:
-                    domain_values["scene"][sample.scene][sample.suite][metric_name].append(
-                        output.normalized
-                    )
-                if sample.motion_category:
-                    domain_values["motion_category"][sample.motion_category][sample.suite][
-                        metric_name
-                    ].append(output.normalized)
+                if metric_name == _HPSV3_METRIC:
+                    official_metric_raws[sample.suite][metric_name].append(hpsv3_raw)
+                for domain_key, domain_label in (
+                    ("style", sample.style),
+                    ("environment", sample.environment),
+                    ("scene", sample.scene),
+                    ("motion_category", sample.motion_category),
+                ):
+                    if domain_label:
+                        domain_values[domain_key][domain_label][sample.suite][metric_name].append(
+                            output.normalized
+                        )
+                        if metric_name == _HPSV3_METRIC:
+                            domain_raws[domain_key][domain_label][sample.suite][metric_name].append(
+                                hpsv3_raw
+                            )
             else:
                 diagnostic_metric_values[sample.suite][metric_name].append(output.normalized)
+                if metric_name == _HPSV3_METRIC:
+                    diagnostic_metric_raws[sample.suite][metric_name].append(hpsv3_raw)
 
-    per_metric_summary = _summarize_metric_values(official_metric_values)
-    diagnostic_metric_summary = _summarize_metric_values(diagnostic_metric_values)
+    per_metric_summary = _summarize_metric_values(official_metric_values, official_metric_raws)
+    diagnostic_metric_summary = _summarize_metric_values(
+        diagnostic_metric_values, diagnostic_metric_raws
+    )
     per_dimension_summary = _summarize_dimensions(per_metric_summary)
     domain_breakdown = {
         dimension: {
             label: {
-                suite: {metric_name: _mean(values) for metric_name, values in metric_map.items()}
+                suite: {
+                    metric_name: _summarize_metric_bucket(
+                        metric_name,
+                        values,
+                        domain_raws[dimension][label][suite].get(metric_name),
+                    )
+                    for metric_name, values in metric_map.items()
+                }
                 for suite, metric_map in suite_map.items()
                 if metric_map
             }

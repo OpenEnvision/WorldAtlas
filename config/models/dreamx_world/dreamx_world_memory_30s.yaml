@@ -52,8 +52,8 @@ model:
   metadata:
     variant: DreamX-World 5B camera-controlled, full-sequence short clip
     long_rollout_entrypoint: inference_ar_forcing.py
-    notes: 'This config drives the full-sequence entrypoint, which tops out near five seconds. The 60-second
-      memory variant switches to the chunk-wise causal AR-forcing entrypoint and needs base_checkpoint_path.
+    notes: 'The base config drives the full-sequence entrypoint (~5 s). This 30-second memory variant
+      switches to the chunk-wise causal AR-forcing entrypoint and needs base_checkpoint_path.
 
       '
     track: memory_loop

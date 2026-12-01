@@ -28,8 +28,8 @@ from worldatlas.benchmark.distribution_clips import VIDEO_EXTENSIONS
 STATIC_KIND = "static"
 DYNAMIC_KIND = "dynamic"
 
-STATIC_SUITES = frozenset({"image_static", "video_static"})
-DYNAMIC_SUITES = frozenset({"image_dynamic", "video_dynamic"})
+STATIC_SUITES = frozenset({"image_static"})
+DYNAMIC_SUITES = frozenset({"image_dynamic"})
 
 # Directory segments that hold derived artifacts rather than corpus videos.
 _EXCLUDED_SEGMENT_PREFIXES = ("annotation", "mask")

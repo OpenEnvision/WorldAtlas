@@ -49,7 +49,7 @@ model:
     track: memory_loop
     memory_roster_key: matrix_game_35_first
     derived_from: matrix_game_35_first.yaml
-    memory_notes: resolve_num_blocks turns 60 s at 16 fps into 12 blocks of 84 poses.
+    memory_notes: resolve_num_blocks scales the 30 s budget at 16 fps into blocks of 84 poses (derived from the 60 s reference config).
     memory_duration_seconds: 30
     memory_reference_duration_seconds: 60
     memory_reference_config: matrix_game_35_first_memory.yaml

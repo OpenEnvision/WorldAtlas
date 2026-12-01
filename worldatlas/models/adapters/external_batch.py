@@ -64,10 +64,14 @@ def run_logged_command(
             raise RuntimeError(
                 f"{label} command failed with exit code {returncode}; log: {log_path}\n{tail}"
             )
-    except Exception:
+    except BaseException:
         if process is not None and process.poll() is None:
-            process.kill()
-            process.wait()
+            process.terminate()
+            try:
+                process.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
         raise
 
 

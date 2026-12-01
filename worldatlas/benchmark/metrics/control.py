@@ -11,7 +11,6 @@ from worldatlas.benchmark.media import LoadedMedia
 from worldatlas.benchmark.metric_errors import MetricLoadError
 from worldatlas.benchmark.metrics.official import OfficialMetric
 from worldatlas.benchmark.official_runtime import (
-    compute_camera_error,
     compute_camera_error_megasam,
     compute_camera_error_megasam_native_intended,
     compute_motion_accuracy,
@@ -21,7 +20,7 @@ from worldatlas.benchmark.schemas import BenchmarkSample, MetricOutput
 from worldatlas.benchmark.synthetic_camera import synthetic_camera_matrices_for_sample
 from worldatlas.common.progress import log_exception
 
-CAMERA_ERROR_BACKENDS = {"droid_slam", "megasam"}
+CAMERA_ERROR_BACKENDS = {"megasam"}
 MOTION_ACCURACY_BACKENDS = {"sam2_sea_raft"}
 
 
@@ -80,10 +79,6 @@ class CameraErrorMetric(OfficialMetric):
         try:
             camera_gt_policy = str(self.runtime.get("camera_gt_policy", "")).strip().lower()
             if camera_gt_policy in {"native_intended", "native_intent", "intended"}:
-                if backend != "megasam":
-                    raise ValueError(
-                        "native_intended camera_error currently requires the megasam backend"
-                    )
                 result = compute_camera_error_megasam_native_intended(
                     prediction.path,
                     sample=sample,
@@ -123,24 +118,14 @@ class CameraErrorMetric(OfficialMetric):
                     details["camera_path"] = list(synthetic.camera_path)
             if cameras_gt is None:
                 raise FileNotFoundError("camera poses are unavailable for this sample")
-            if backend == "megasam":
-                result = compute_camera_error_megasam(
-                    prediction.path,
-                    cameras_gt=cameras_gt,
-                    scale=camera_scale,
-                    normalization=self.normalization,
-                    frame_paths=frame_paths,
-                    runtime=self.runtime,
-                )
-            else:
-                result = compute_camera_error(
-                    prediction.path,
-                    cameras_gt=cameras_gt,
-                    scale=camera_scale,
-                    normalization=self.normalization,
-                    frame_paths=frame_paths,
-                    runtime=self.runtime,
-                )
+            result = compute_camera_error_megasam(
+                prediction.path,
+                cameras_gt=cameras_gt,
+                scale=camera_scale,
+                normalization=self.normalization,
+                frame_paths=frame_paths,
+                runtime=self.runtime,
+            )
             details.update(result["details"])
             if camera_pose_source is not None:
                 details["camera_pose_source"] = camera_pose_source
@@ -286,6 +271,8 @@ class MotionAccuracyMetric(OfficialMetric):
                 backend=str(result["backend"]),
                 details=details,
             )
+        except MetricLoadError:
+            raise
         except Exception as exc:  # pragma: no cover - heavy runtime failures
             return MetricOutput(
                 raw=None,

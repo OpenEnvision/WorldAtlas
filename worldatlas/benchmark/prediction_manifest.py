@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -17,6 +18,27 @@ from worldatlas.benchmark.sample_identity import (
 from worldatlas.benchmark.schemas import BenchmarkSample
 
 
+def _load_existing_manifest_rows(path: Path) -> dict[str, dict]:
+    """Load prior rows so multi-suite or subset runs keep earlier bindings."""
+    rows: dict[str, dict] = {}
+    if not path.is_file():
+        return rows
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return rows
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and isinstance(payload.get("sample_id"), str):
+            rows[payload["sample_id"]] = payload
+    return rows
+
+
 def write_prediction_manifest(
     samples: list[BenchmarkSample],
     records: list[dict],
@@ -25,15 +47,19 @@ def write_prediction_manifest(
     shard_index: int = 0,
     num_shards: int = 1,
 ) -> Path:
-    """Publish successful samples; never promote an unverified existing video."""
+    """Publish successful samples while preserving verified rows from prior runs."""
     root = output_dir.resolve()
     by_id = {sample.sample_id: sample for sample in samples}
     if len(by_id) != len(samples):
         raise ValueError("Duplicate sample IDs in generation manifest")
     bound = []
     seen = set()
+    failed_ids: set[str] = set()
     for record in records:
-        if record.get("status") not in {"generated", "skipped_existing"}:
+        status = record.get("status")
+        if status not in {"generated", "skipped_existing"}:
+            if status == "failed" and isinstance(record.get("sample_id"), str):
+                failed_ids.add(record["sample_id"])
             continue
         sample_id = record["sample_id"]
         if sample_id in seen:
@@ -83,9 +109,23 @@ def write_prediction_manifest(
         bound.append(sample)
     suffix = f".shard{shard_index}" if num_shards > 1 else ""
     path = root / f"evaluation_manifest{suffix}.jsonl"
-    temporary = path.with_suffix(".jsonl.tmp")
+    merged = _load_existing_manifest_rows(path)
+    for sample_id in failed_ids:
+        prior = merged.get(sample_id)
+        if prior is None:
+            continue
+        if prior.get("sample_id_policy") == SOURCE_FILENAME_POLICY:
+            try:
+                resolve_bound_prediction(BenchmarkSample(**prior), root)
+            except Exception:
+                merged.pop(sample_id, None)
+        else:
+            merged.pop(sample_id, None)
+    for sample in bound:
+        merged[sample.sample_id] = sample.to_dict()
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     temporary.write_text(
-        "".join(json.dumps(sample.to_dict(), ensure_ascii=False) + "\n" for sample in bound),
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in merged.values()),
         encoding="utf-8",
     )
     temporary.replace(path)

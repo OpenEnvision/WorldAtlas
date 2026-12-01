@@ -235,6 +235,7 @@ def _decode_frames(
                         f"{spec.sample_fps}: {path}"
                     )
 
+        defer_resample = spec.sample_fps is not None and native_count <= 0
         frames: list[np.ndarray] = []
         frame_index = 0
         budget_reached = False
@@ -245,7 +246,11 @@ def _decode_frames(
             if keep is None or frame_index in keep:
                 frames.append(_resize_frame(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB), spec))
             frame_index += 1
-            if spec.max_source_frames is not None and len(frames) >= spec.max_source_frames:
+            if (
+                not defer_resample
+                and spec.max_source_frames is not None
+                and len(frames) >= spec.max_source_frames
+            ):
                 budget_reached = True
                 break
     finally:
@@ -263,6 +268,19 @@ def _decode_frames(
         )
     if not frames:
         raise ClipDecodeError(f"video contains no decodable frames: {path}")
+    if defer_resample and spec.sample_fps is not None and source_fps is not None:
+        selected = _resample_indices(
+            native_count=len(frames),
+            source_fps=source_fps,
+            sample_fps=spec.sample_fps,
+        )
+        if not selected:
+            raise ClipDecodeError(
+                f"video is shorter than one resampled frame at sample_fps={spec.sample_fps}: {path}"
+            )
+        if spec.max_source_frames is not None:
+            selected = selected[: spec.max_source_frames]
+        frames = [frames[index] for index in selected]
     return frames, source_fps
 
 

@@ -161,31 +161,116 @@ def link_or_copy(source: Path, target: Path) -> None:
         shutil.copy2(source, target)
 
 
+def validate_scene_name(scene_name: str) -> str:
+    cleaned = scene_name.strip()
+    if (
+        not cleaned
+        or cleaned in {".", ".."}
+        or "/" in cleaned
+        or "\\" in cleaned
+        or "\x00" in cleaned
+        or Path(cleaned).name != cleaned
+    ):
+        raise ValueError(f"invalid --scene-name (must be a single path segment): {scene_name!r}")
+    return cleaned
+
+
+def resolve_python_executable(python_arg: Path) -> Path:
+    """Resolve an interpreter path without dereferencing venv symlinks."""
+    raw = str(python_arg).strip()
+    if not raw:
+        raise ValueError("--python must not be empty")
+    has_sep = os.sep in raw or (os.altsep is not None and os.altsep in raw)
+    if not has_sep and not raw.startswith("~"):
+        located = shutil.which(raw)
+        if located is None:
+            raise FileNotFoundError(raw)
+        return Path(os.path.abspath(located))
+    return Path(os.path.abspath(str(python_arg.expanduser())))
+
+
+def write_json_atomic(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
 def link_tree(source: Path, target: Path) -> None:
-    if target.exists() or target.is_symlink():
-        remove_path(target)
-    target.mkdir(parents=True, exist_ok=True)
-    for path in source.rglob("*"):
-        relative = path.relative_to(source)
-        destination = target / relative
-        if path.is_dir():
-            destination.mkdir(parents=True, exist_ok=True)
-        elif path.is_symlink():
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.symlink_to(os.readlink(path))
-        else:
-            link_or_copy(path, destination)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    if temporary.exists() or temporary.is_symlink():
+        remove_path(temporary)
+    temporary.mkdir(parents=True, exist_ok=True)
+    try:
+        for path in source.rglob("*"):
+            relative = path.relative_to(source)
+            destination = temporary / relative
+            if path.is_dir():
+                destination.mkdir(parents=True, exist_ok=True)
+            elif path.is_symlink():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.symlink_to(os.readlink(path))
+            else:
+                link_or_copy(path, destination)
+        if target.exists() or target.is_symlink():
+            remove_path(target)
+        temporary.replace(target)
+    except Exception:
+        if temporary.exists() or temporary.is_symlink():
+            remove_path(temporary)
+        raise
+
+
+def _complete_frames_count(
+    args: argparse.Namespace,
+    frames_dir: Path,
+    run_config_path: Path,
+) -> int | None:
+    if not frames_dir.is_dir():
+        return None
+    existing = image_files(frames_dir)
+    if not existing:
+        return None
+    marker_path = frames_dir / ".worldatlas_frames_complete.json"
+    if marker_path.is_file():
+        try:
+            marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if (
+            marker.get("frame_count") == len(existing)
+            and marker.get("start_frame") == args.start_frame
+            and marker.get("frame_stride") == args.frame_stride
+            and marker.get("max_frames") == args.max_frames
+        ):
+            return len(existing)
+        return None
+    # Backward compatibility with existing caches created before the frame marker.
+    if run_config_path.is_file():
+        try:
+            config = json.loads(run_config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if config.get("frame_count") == len(existing):
+            return len(existing)
+    return None
 
 
 def materialize_frames(args: argparse.Namespace, frames_dir: Path, env: dict[str, str]) -> int:
-    frames_dir.mkdir(parents=True, exist_ok=True)
-    existing = image_files(frames_dir)
-    if existing and args.skip_existing:
-        return len(existing)
-    for path in existing:
-        path.unlink()
+    run_config_path = frames_dir.parent / "run_config.json"
+    if args.skip_existing and not args.overwrite:
+        completed = _complete_frames_count(args, frames_dir, run_config_path)
+        if completed is not None:
+            return completed
 
     needs_window = args.start_frame != 0 or args.frame_stride != 1 or args.max_frames is not None
+    if not args.dry_run:
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        for path in image_files(frames_dir):
+            path.unlink()
+        (frames_dir / ".worldatlas_frames_complete.json").unlink(missing_ok=True)
+
     if args.video is not None and not needs_window:
         ffmpeg = args.ffmpeg
         if ffmpeg is None:
@@ -208,49 +293,75 @@ def materialize_frames(args: argparse.Namespace, frames_dir: Path, env: dict[str
         count = len(image_files(frames_dir))
         if count == 0:
             raise RuntimeError(f"ffmpeg decoded no frames from {args.video}")
+        write_json_atomic(
+            frames_dir / ".worldatlas_frames_complete.json",
+            {
+                "frame_count": count,
+                "start_frame": args.start_frame,
+                "frame_stride": args.frame_stride,
+                "max_frames": args.max_frames,
+            },
+        )
         return count
 
-    if args.frames_dir is not None:
-        source_frames = image_files(args.frames_dir.resolve())
-    else:
-        # Windowed inputs are decoded to a sibling staging directory first so
-        # frame selection is deterministic and independent of ffmpeg filters.
-        staging = frames_dir.parent / "decoded_all_frames"
-        if staging.exists():
-            remove_path(staging)
-        staging.mkdir(parents=True)
-        ffmpeg = args.ffmpeg
-        if ffmpeg is None:
-            sibling = args.python.parent / "ffmpeg"
-            ffmpeg = sibling if sibling.exists() else Path("ffmpeg")
-        run(
-            [
-                str(ffmpeg),
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-nostdin",
-                "-i",
-                str(args.video.resolve()),
-                str(staging / "%06d.png"),
-            ],
-            cwd=None,
-            env=env,
-            dry_run=args.dry_run,
-        )
-        if args.dry_run:
-            return 0
-        source_frames = image_files(staging)
+    staging: Path | None = None
+    try:
+        if args.frames_dir is not None:
+            source_frames = image_files(args.frames_dir.resolve())
+        else:
+            # Windowed inputs are decoded to a sibling staging directory first so
+            # frame selection is deterministic and independent of ffmpeg filters.
+            staging = frames_dir.parent / "decoded_all_frames"
+            if not args.dry_run:
+                if staging.exists():
+                    remove_path(staging)
+                staging.mkdir(parents=True)
+            ffmpeg = args.ffmpeg
+            if ffmpeg is None:
+                sibling = args.python.parent / "ffmpeg"
+                ffmpeg = sibling if sibling.exists() else Path("ffmpeg")
+            run(
+                [
+                    str(ffmpeg),
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-i",
+                    str(args.video.resolve()),
+                    str(staging / "%06d.png"),
+                ],
+                cwd=None,
+                env=env,
+                dry_run=args.dry_run,
+            )
+            if args.dry_run:
+                return 0
+            source_frames = image_files(staging)
 
-    selected = source_frames[args.start_frame :: args.frame_stride]
-    if args.max_frames is not None:
-        selected = selected[: args.max_frames]
-    if not selected:
-        raise RuntimeError("frame selection produced no frames")
-    for index, source_path in enumerate(selected, start=1):
-        link_or_copy(source_path, frames_dir / f"{index:06d}{source_path.suffix.lower()}")
-    return len(selected)
+        selected = source_frames[args.start_frame :: args.frame_stride]
+        if args.max_frames is not None:
+            selected = selected[: args.max_frames]
+        if not selected:
+            raise RuntimeError("frame selection produced no frames")
+        if args.dry_run:
+            return len(selected)
+        for index, source_path in enumerate(selected, start=1):
+            link_or_copy(source_path, frames_dir / f"{index:06d}{source_path.suffix.lower()}")
+        write_json_atomic(
+            frames_dir / ".worldatlas_frames_complete.json",
+            {
+                "frame_count": len(selected),
+                "start_frame": args.start_frame,
+                "frame_stride": args.frame_stride,
+                "max_frames": args.max_frames,
+            },
+        )
+        return len(selected)
+    finally:
+        if staging is not None and not args.dry_run and staging.exists():
+            remove_path(staging)
 
 
 def count_outputs(directory: Path, suffixes: Iterable[str]) -> int:
@@ -274,9 +385,10 @@ def main() -> None:
     if unknown:
         raise ValueError(f"unknown stages: {unknown}")
 
+    args.scene_name = validate_scene_name(args.scene_name)
     args.output_root = args.output_root.resolve()
     args.mega_sam_root = args.mega_sam_root.resolve()
-    args.python = args.python.resolve()
+    args.python = resolve_python_executable(args.python)
     args.hf_home = args.hf_home.resolve()
     source_path = (args.video or args.frames_dir).resolve()
     if not source_path.exists():
@@ -287,9 +399,12 @@ def main() -> None:
         raise FileNotFoundError(args.python)
 
     run_root = args.output_root / args.scene_name
-    if args.overwrite and run_root.exists():
-        remove_path(run_root)
-    run_root.mkdir(parents=True, exist_ok=True)
+    if not run_root.resolve().is_relative_to(args.output_root):
+        raise ValueError(f"scene run_root escaped --output-root: {run_root}")
+    if not args.dry_run:
+        if args.overwrite and run_root.exists():
+            remove_path(run_root)
+        run_root.mkdir(parents=True, exist_ok=True)
 
     frames_dir = run_root / "frames"
     depth_root = run_root / "depth_anything"
@@ -308,6 +423,7 @@ def main() -> None:
     pruned_complete = run_root / ".worldatlas_megasam_pruned_complete.json"
     if (
         args.skip_existing
+        and not args.overwrite
         and pruned_complete.is_file()
         and (recon_scene / "poses.npy").is_file()
         and (run_root / "run_config.json").is_file()
@@ -320,7 +436,11 @@ def main() -> None:
 
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
+    hub_cache = args.hf_home / "hub"
     env["HF_HOME"] = str(args.hf_home)
+    env["HF_HUB_CACHE"] = str(hub_cache)
+    env["HUGGINGFACE_HUB_CACHE"] = str(hub_cache)
+    env["TRANSFORMERS_CACHE"] = str(hub_cache)
     env.setdefault("TORCH_HOME", str(args.hf_home / "torch"))
     env["PYTHONUNBUFFERED"] = "1"
     pythonpath_prefixes = [
@@ -331,9 +451,11 @@ def main() -> None:
     if pythonpath:
         current = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = pythonpath + (os.pathsep + current if current else "")
+    env_prefix = args.python.parent.parent
+    torch_lib_dirs = sorted(env_prefix.glob("lib/python*/site-packages/torch/lib"))
     library_prefixes = [
-        args.python.parent.parent / "lib",
-        args.python.parent.parent / "lib" / "python3.10" / "site-packages" / "torch" / "lib",
+        env_prefix / "lib",
+        *torch_lib_dirs,
     ]
     prefix = os.pathsep.join(str(path) for path in library_prefixes if path.exists())
     if prefix:
@@ -365,10 +487,8 @@ def main() -> None:
         "unidepth_device": str(args.unidepth_device),
         "unidepth_cpu_fallback": bool(args.unidepth_cpu_fallback),
     }
-    (run_root / "run_config.json").write_text(
-        json.dumps(metadata, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    if not args.dry_run:
+        write_json_atomic(run_root / "run_config.json", metadata)
 
     depth_ckpt = Path(
         os.environ.get("WORLDATLAS_DEPTH_ANYTHING_CHECKPOINT")
@@ -425,15 +545,18 @@ def main() -> None:
         "--disable_vis",
     ]
 
+    can_skip = args.skip_existing and not args.overwrite
     if "depth_anything" in stages:
-        complete = count_outputs(depth_scene, {".npy"}) >= frame_count
-        if not (args.skip_existing and complete):
-            depth_scene.mkdir(parents=True, exist_ok=True)
+        complete = frame_count > 0 and count_outputs(depth_scene, {".npy"}) >= frame_count
+        if not (can_skip and complete):
+            if not args.dry_run:
+                depth_scene.mkdir(parents=True, exist_ok=True)
             run(depth_command, cwd=args.mega_sam_root, env=env, dry_run=args.dry_run)
     if "unidepth" in stages:
-        complete = count_outputs(unidepth_scene, {".npz"}) >= frame_count
-        if not (args.skip_existing and complete):
-            unidepth_scene.mkdir(parents=True, exist_ok=True)
+        complete = frame_count > 0 and count_outputs(unidepth_scene, {".npz"}) >= frame_count
+        if not (can_skip and complete):
+            if not args.dry_run:
+                unidepth_scene.mkdir(parents=True, exist_ok=True)
             run_unidepth_stage(
                 unidepth_command,
                 cwd=args.mega_sam_root,
@@ -444,22 +567,32 @@ def main() -> None:
             )
     if "tracking" in stages:
         complete = (recon_scene / "poses.npy").exists()
-        if not (args.skip_existing and complete):
+        if not (can_skip and complete):
             shared_recon = args.mega_sam_root / "reconstructions" / args.scene_name
             shared_flow = args.mega_sam_root / "cache_flow" / args.scene_name
             shared_output = args.mega_sam_root / "outputs" / f"{args.scene_name}_droid.npz"
-            for path in (shared_recon, shared_flow, shared_output):
-                if path.exists() or path.is_symlink():
-                    remove_path(path)
-            run(tracking_command, cwd=args.mega_sam_root, env=env, dry_run=args.dry_run)
             if not args.dry_run:
-                if not (shared_recon / "poses.npy").exists():
-                    raise FileNotFoundError(f"MegaSAM did not produce {shared_recon / 'poses.npy'}")
-                link_tree(shared_recon, recon_scene)
-                if shared_flow.exists():
-                    link_tree(shared_flow, flow_scene)
-                if shared_output.exists():
-                    link_or_copy(shared_output, outputs_dir / shared_output.name)
+                for path in (shared_recon, shared_flow, shared_output):
+                    if path.exists() or path.is_symlink():
+                        remove_path(path)
+            try:
+                run(tracking_command, cwd=args.mega_sam_root, env=env, dry_run=args.dry_run)
+                if not args.dry_run:
+                    if not (shared_recon / "poses.npy").exists():
+                        raise FileNotFoundError(
+                            f"MegaSAM did not produce {shared_recon / 'poses.npy'}"
+                        )
+                    if shared_flow.exists():
+                        link_tree(shared_flow, flow_scene)
+                    if shared_output.exists():
+                        link_or_copy(shared_output, outputs_dir / shared_output.name)
+                    # Publish recon_scene (containing poses.npy) last so cache_complete is atomic.
+                    link_tree(shared_recon, recon_scene)
+            finally:
+                if not args.dry_run:
+                    for path in (shared_recon, shared_flow, shared_output):
+                        if path.exists() or path.is_symlink():
+                            remove_path(path)
 
 
 if __name__ == "__main__":

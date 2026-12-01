@@ -58,7 +58,9 @@ MET3R_BACKBONE_REPOS = {
 
 
 def _project_root() -> Path:
-    return Path(__file__).resolve().parents[2]
+    from worldatlas.common.checkpoints import project_root
+
+    return project_root()
 
 
 def _runtime_cache_dir(name: str) -> Path:
@@ -539,7 +541,11 @@ def import_featup_native_extensions(dest_root: Path) -> list[str]:
             raise ImportError(f"cannot create import spec for {path}")
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
         loaded.append(f"{name}={path}")
     return loaded
 
@@ -779,6 +785,30 @@ def _subprocess_runtime_env(runtime: dict[str, Any] | None) -> dict[str, str]:
     env.setdefault("PYTHONUNBUFFERED", "1")
     for key, value in filter_checkpoint_env_overrides(dict((runtime or {}).get("env", {}))).items():
         env[str(key)] = str(value)
+    # Strip dolphinfs LD_PRELOAD and prioritize torch/FeatUp libs before execve
+    # so glibc's dynamic linker sees the clean environment at process startup.
+    kept_preload, stripped_preload = strip_dolphinfs_ld_preload(env.get("LD_PRELOAD", ""))
+    if stripped_preload:
+        if kept_preload:
+            env["LD_PRELOAD"] = kept_preload
+        else:
+            env.pop("LD_PRELOAD", None)
+    lib_dirs: list[str] = []
+    featup_dir = env.get(FEATUP_NATIVE_DIR_ENV, "").strip()
+    if featup_dir:
+        deps_dir = Path(featup_dir) / "deps"
+        if deps_dir.is_dir():
+            lib_dirs.append(str(deps_dir.resolve()))
+    for candidate in featup_runtime_library_dirs():
+        if candidate not in lib_dirs:
+            lib_dirs.append(candidate)
+    if lib_dirs:
+        existing_libs = [
+            item
+            for item in env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+            if item and not _is_cv2_library_dir(item) and item not in lib_dirs
+        ]
+        env["LD_LIBRARY_PATH"] = os.pathsep.join([*lib_dirs, *existing_libs])
     return env
 
 
@@ -858,49 +888,49 @@ def _maybe_run_in_subprocess(
     pair_dir = ipc_dir / f"pairs.{token}"
     request_path = ipc_dir / f"met3r.{token}.request.json"
     response_path = ipc_dir / f"met3r.{token}.response.json"
-    payload = {"protocol": PROTOCOL, "runtime": dict(runtime or {})}
-    if video_path is None:
-        payload["pairs"] = _serialize_frame_pairs(reference_frames, prediction_frames, pair_dir)
-    else:
-        payload["video_path"] = str(video_path.absolute())
-    request_path.write_text(
-        json.dumps(payload, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    command = [
-        python_bin,
-        "-u",
-        "-m",
-        "worldatlas.benchmark.met3r_runtime_worker",
-        "--request",
-        str(request_path),
-        "--response",
-        str(response_path),
-    ]
     keep_ipc = _coerce_runtime_bool((runtime or {}).get("keep_ipc"), default=False)
     try:
-        completed = run_progress_subprocess(
-            command,
-            cwd=str(_project_root()),
-            env=_subprocess_runtime_env(runtime),
-            check=True,
+        payload = {"protocol": PROTOCOL, "runtime": dict(runtime or {})}
+        if video_path is None:
+            payload["pairs"] = _serialize_frame_pairs(reference_frames, prediction_frames, pair_dir)
+        else:
+            payload["video_path"] = str(video_path.absolute())
+        request_path.write_text(
+            json.dumps(payload, ensure_ascii=False),
+            encoding="utf-8",
         )
-    except subprocess.CalledProcessError as exc:
-        stderr = (exc.stderr or "").strip()
-        stdout = (exc.stdout or "").strip()
-        details = " | ".join(part for part in (stderr, stdout) if part)
-        raise RuntimeError(f"MEt3R runtime subprocess failed: {details}") from exc
+        command = [
+            python_bin,
+            "-u",
+            "-m",
+            "worldatlas.benchmark.met3r_runtime_worker",
+            "--request",
+            str(request_path),
+            "--response",
+            str(response_path),
+        ]
+        try:
+            completed = run_progress_subprocess(
+                command,
+                cwd=str(_project_root()),
+                env=_subprocess_runtime_env(runtime),
+                check=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            stderr = (exc.stderr or "").strip()
+            stdout = (exc.stdout or "").strip()
+            details = " | ".join(part for part in (stderr, stdout) if part)
+            raise RuntimeError(f"MEt3R runtime subprocess failed: {details}") from exc
 
-    if not response_path.exists():
-        logs = " | ".join(
-            part
-            for part in ((completed.stderr or "").strip(), (completed.stdout or "").strip())
-            if part
-        )
-        raise RuntimeError(f"MEt3R runtime subprocess did not write a response: {logs}")
+        if not response_path.exists():
+            logs = " | ".join(
+                part
+                for part in ((completed.stderr or "").strip(), (completed.stdout or "").strip())
+                if part
+            )
+            raise RuntimeError(f"MEt3R runtime subprocess did not write a response: {logs}")
 
-    response = json.loads(response_path.read_text(encoding="utf-8"))
-    try:
+        response = json.loads(response_path.read_text(encoding="utf-8"))
         if not bool(response.get("ok")):
             error_type = str(response.get("error_type") or "")
             error = str(response.get("error") or "MEt3R runtime subprocess failed")

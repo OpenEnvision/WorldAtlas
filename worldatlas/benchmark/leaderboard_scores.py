@@ -7,14 +7,47 @@ must not import GPU runtimes or infer a raw mean by inverting a scored mean.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import math
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 REVISION = "per_sample_scored_mean_v1"
 ROOT = Path(__file__).resolve().parents[2]
 POLICY_PATH = ROOT / "config/leaderboard_scoring_v1.json"
+HPSV3_METRIC = "hpsv3_norm"
+
+
+@lru_cache(maxsize=1)
+def _hpsv3_module():
+    """Load the stdlib HPSv3 publication scorer even when imported standalone."""
+    spec = importlib.util.spec_from_file_location(
+        "_hpsv3_leaderboard_scores", Path(__file__).with_name("hpsv3_leaderboard_scores.py")
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("Unable to locate hpsv3_leaderboard_scores.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _score_mean_raw_display(mean_raw, spec):
+    """Apply the frozen mean-first HPSv3 display stretch using shared rounding."""
+    if not finite(mean_raw) or not 0 <= mean_raw <= 1:
+        raise ValueError("mean_raw_then_display requires a mean on the official [0, 1] raw scale")
+    lower = spec.get("lower", -0.2)
+    upper = spec.get("upper", 0.55)
+    if not finite(lower) or not finite(upper) or not upper > lower:
+        raise ValueError("Invalid mean_raw_then_display calibration bounds")
+    decimals = int(spec.get("storage_decimals", 4))
+    policy = {
+        "display_lower": lower,
+        "display_upper": upper,
+        "storage_decimals": decimals,
+    }
+    return _hpsv3_module().score_mean(mean_raw, policy)
 
 
 def finite(value):
@@ -86,6 +119,12 @@ def score_observation(metric, output, policy):
         return clip(x if x >= tail else tail * (tail / (2 * tail - x)))
     if kind == "linear":
         return linear(raw, spec.get("lower", 0), spec.get("upper", 1), spec.get("higher", True))
+    if kind == "mean_raw_then_display":
+        if not finite(raw) or not 0 <= raw <= 1:
+            raise ValueError(f"{metric}: expected official [0, 1] raw observation, got {raw!r}")
+        return linear(
+            raw, spec.get("lower", -0.2), spec.get("upper", 0.55), spec.get("higher", True)
+        )
     raise ValueError(f"Unknown calibration kind: {kind}")
 
 
@@ -100,13 +139,27 @@ def raw_mean(values):
     return None
 
 
+REPORT_CHILD_FILES = frozenset(
+    {
+        "per_metric_summary.json",
+        "diagnostic_metric_summary.json",
+        "distribution_metric_details.json",
+        "per_sample_scores.jsonl",
+        "run_manifest.json",
+        "per_dimension_summary.json",
+        "failure_summary.json",
+        "not_applicable_summary.json",
+    }
+)
+
+
 def resolve_report(root, source):
     value = source.get("reportDir") or source.get("report")
     if not value:
         return None
     path = Path(value)
     path = path if path.is_absolute() else root / path
-    if path.name in {"per_metric_summary.json", "diagnostic_metric_summary.json"}:
+    if path.name in REPORT_CHILD_FILES or path.suffix == ".jsonl":
         path = path.parent
     return path
 
@@ -166,6 +219,7 @@ def aggregate_report(path, suite, metrics, policy):
     raws = defaultdict(list)
     normalized = defaultdict(list)
     strata = defaultdict(lambda: defaultdict(list))
+    strata_raws = defaultdict(lambda: defaultdict(list))
     ids = defaultdict(set)
     excluded = defaultdict(int)
     count = 0
@@ -204,7 +258,9 @@ def aggregate_report(path, suite, metrics, policy):
                 )
                 if (
                     not output
+                    or row.get("error")
                     or (output.get("error") and not observed_gate_failure)
+                    or output.get("eligibility_status") in {"failed", "missing", "not_applicable"}
                     or output.get("raw") is None
                 ):
                     excluded[metric] += 1
@@ -212,6 +268,18 @@ def aggregate_report(path, suite, metrics, policy):
                 sid = row.get("sample_id")
                 if not sid or sid in ids[metric]:
                     raise ValueError(f"Missing/duplicate sample ID: {file}:{metric}:{sid}")
+                spec = policy["metrics"][metric]
+                if spec["kind"] == "mean_raw_then_display":
+                    expected_pct = spec.get("official_percentiles")
+                    actual_pct = (output.get("details") or {}).get(
+                        "hpsv3_normalization_percentiles"
+                    )
+                    if (
+                        expected_pct is not None
+                        and actual_pct is not None
+                        and actual_pct != expected_pct
+                    ):
+                        raise ValueError(f"{metric}: raw normalization differs: {file}/{sid}")
                 ids[metric].add(sid)
                 value = score_observation(metric, output, policy)
                 values[metric].append(value)
@@ -228,7 +296,40 @@ def aggregate_report(path, suite, metrics, policy):
                     ensure_ascii=False,
                 )
                 strata[metric][key].append(value)
+                if spec["kind"] == "mean_raw_then_display":
+                    strata_raws[metric][key].append(float(output["raw"]))
     for metric, scores in values.items():
+        spec = policy["metrics"][metric]
+        norm_mean = (
+            math.fsum(normalized[metric]) / len(normalized[metric])
+            if len(normalized[metric]) == len(scores)
+            else None
+        )
+        if spec["kind"] == "mean_raw_then_display":
+            mean_raw = math.fsum(raws[metric]) / len(raws[metric])
+            published = _score_mean_raw_display(mean_raw, spec)
+            result[metric] = {
+                "raw_mean": mean_raw,
+                "scored_mean": published,
+                "published_score": published,
+                "aggregation": "mean_raw_then_display",
+                "numeric_count": len(scores),
+                "expected_count": count,
+                "excluded_count": excluded[metric],
+                "sample_ids_sha256": digest(sorted(ids[metric])),
+                "report_normalized_mean": norm_mean,
+                "strata": {
+                    k: {
+                        "count": len(rv),
+                        "raw_mean": math.fsum(rv) / len(rv),
+                        "scored_mean": _score_mean_raw_display(math.fsum(rv) / len(rv), spec),
+                    }
+                    for k, rv in sorted(strata_raws[metric].items())
+                },
+                "source_file": str(file),
+                "source_sha256": sha.hexdigest(),
+            }
+            continue
         result[metric] = {
             "raw_mean": raw_mean(raws[metric]),
             "scored_mean": math.fsum(scores) / len(scores),
@@ -237,11 +338,7 @@ def aggregate_report(path, suite, metrics, policy):
             "expected_count": count,
             "excluded_count": excluded[metric],
             "sample_ids_sha256": digest(sorted(ids[metric])),
-            "report_normalized_mean": (
-                math.fsum(normalized[metric]) / len(normalized[metric])
-                if len(normalized[metric]) == len(scores)
-                else None
-            ),
+            "report_normalized_mean": norm_mean,
             "strata": {
                 k: {"count": len(v), "scored_mean": math.fsum(v) / len(v)}
                 for k, v in sorted(strata[metric].items())
@@ -257,6 +354,9 @@ def prepare_publication(payload, root=ROOT):
 
     Legacy migration requires the repair command and its provenance manifest.
     A writer cannot silently publish error_ref summary numbers into schema v2.
+    When ``score_calibration.hpsv3_scoring`` is active, ``hpsv3_norm`` is
+    delegated to ``hpsv3_leaderboard_scores.prepare_publication`` so both
+    publishers remain idempotent and never overwrite each other.
     """
     root = Path(root)
     if payload.get("schema_version") != 2:
@@ -267,15 +367,20 @@ def prepare_publication(payload, root=ROOT):
         raise ValueError("Unsupported leaderboard calibration; refusing mixed score scales")
     if payload["score_calibration"].get("policy_sha256") != policy_sha:
         raise ValueError("Frozen calibration changed; an explicit score migration is required")
+    delegate_hpsv3 = payload.get("score_calibration", {}).get("hpsv3_scoring") is not None
     verified_sources = {}
     pending = defaultdict(list)
     for suite, block in payload["suites"].items():
         for key, row in block["models"].items():
             details = row.setdefault("score_details", {})
             for metric in list(details):
+                if delegate_hpsv3 and metric == HPSV3_METRIC:
+                    continue
                 if not finite(row.get("scores", {}).get(metric)):
                     details.pop(metric)
             for metric, value in row.get("scores", {}).items():
+                if delegate_hpsv3 and metric == HPSV3_METRIC:
+                    continue
                 if value is None:
                     continue
                 if not finite(value):
@@ -330,4 +435,6 @@ def prepare_publication(payload, root=ROOT):
                 "source_binding": binding,
                 "input_score": value,
             }
+    if delegate_hpsv3:
+        _hpsv3_module().prepare_publication(payload, root=root)
     return payload

@@ -51,3 +51,24 @@ Memory variants are shipped as complete YAML files and can be edited directly.
 Their durations, source pools and trajectory settings must match the evaluation
 protocol. When enumerating public model configs, use `rglob("*.yaml")` and exclude
 local/debug overrides. See [Getting Started](https://worldatlas.worldatlas-site.workers.dev/doc/getting-started/) for a complete run.
+
+## Shared backbone checkpoints
+
+Several model adapters and metrics share canonical Hugging Face subdirectories
+under `ckpt/` (or `$WORLDATLAS_CHECKPOINT_ROOT`), defined in
+`HF_REPO_SUBPATHS` inside [`worldatlas/common/checkpoints.py`](../../worldatlas/common/checkpoints.py).
+Downloading each shared backbone once avoids duplicate copies across models:
+
+| Hugging Face Repo ID | Canonical Local Directory under `ckpt/` |
+| --- | --- |
+| `Wan-AI/Wan2.1-T2V-1.3B` | `ckpt/Wan2.1-T2V-1.3B` |
+| `Wan-AI/Wan2.2-TI2V-5B-Diffusers` | `ckpt/Wan2.2-TI2V-5B-Diffusers` |
+| `google/umt5-xxl` | `ckpt/google/umt5-xxl` |
+| `google-t5/t5-11b` | `ckpt/t5-11b` |
+| `nvidia/Cosmos-Tokenize1-CV8x8x8-720p` | `ckpt/Cosmos-Tokenize1-CV8x8x8-720p` |
+| `depth-anything/DA3-GIANT` (`DA3-GIANT-1.1`) | `ckpt/DA3-GIANT` |
+| `depth-anything/DA3NESTED-GIANT-LARGE-1.1` | `ckpt/depth-anything--DA3NESTED-GIANT-LARGE` |
+| `facebook/dinov2-base` | `ckpt/models--facebook--dinov2-base` |
+| `mhamilton723/FeatUp` | `ckpt/mhamilton723--FeatUp` |
+| `openai/clip-vit-base-patch16` | `ckpt/huggingface/hub/models--openai--clip-vit-base-patch16` |
+| `openai/clip-vit-base-patch32` | `ckpt/openai--clip-vit-base-patch32` |

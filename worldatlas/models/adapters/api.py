@@ -6,6 +6,7 @@ poll until completion, and download the generated artifact into the predictions 
 
 from __future__ import annotations
 
+import hashlib
 from abc import abstractmethod
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,26 @@ from worldatlas.benchmark.schemas import BenchmarkSample
 from worldatlas.models.adapters.base import ModelAdapter, PreparedGenerationRequest
 from worldatlas.models.adapters.common import run_sequential_generate_batch
 from worldatlas.models.providers.base import ApiGenerationResult, ApiProvider
+
+_DATA_URI_REDACT_MIN_CHARS = 256
+
+
+def _redact_inline_data_uris(value: Any) -> Any:
+    """Replace large base64 data URIs with a short digest placeholder before logging records."""
+    if isinstance(value, str):
+        if value.startswith("data:") and ";base64," in value:
+            header, payload = value.split(";base64,", 1)
+            if len(payload) >= _DATA_URI_REDACT_MIN_CHARS:
+                digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+                return f"{header};base64,<redacted:{len(payload)}chars,sha256={digest}>"
+        return value
+    if isinstance(value, dict):
+        return {key: _redact_inline_data_uris(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_inline_data_uris(item) for item in value]
+    if isinstance(value, tuple):
+        return [_redact_inline_data_uris(item) for item in value]
+    return value
 
 
 class ApiModelAdapter(ModelAdapter):
@@ -82,7 +103,7 @@ class ApiModelAdapter(ModelAdapter):
             "provider": artifact.provider,
             "job_id": handle.job_id,
             "submit_response": handle.raw,
-            "request": artifact.request,
+            "request": _redact_inline_data_uris(artifact.request),
             "response": artifact.response,
             "metadata": artifact.metadata,
         }

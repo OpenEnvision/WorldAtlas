@@ -10,6 +10,7 @@ from worldatlas.benchmark.long_sequence_runtime import (
     compute_long_sequence_metrics,
 )
 from worldatlas.benchmark.media import LoadedMedia
+from worldatlas.benchmark.metric_errors import MetricLoadError
 from worldatlas.benchmark.metrics.base import Metric, normalize_score, resolve_metric_backend
 from worldatlas.benchmark.schemas import BenchmarkSample, MetricOutput
 
@@ -128,6 +129,8 @@ class LongSequenceMetric(Metric):
                 details=details,
                 eligibility_status="diagnostic",
             )
+        except MetricLoadError:
+            raise
         except Exception as exc:  # pragma: no cover - heavy runtime failures
             return MetricOutput(
                 raw=None,

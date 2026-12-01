@@ -340,7 +340,10 @@ def load_raft_dynamic_degree_backend(
         alternate_corr=False,
     )
     model = RAFT(args)
-    checkpoint = torch.load(args.model, map_location="cpu")
+    try:
+        checkpoint = torch.load(args.model, map_location="cpu", weights_only=False)
+    except TypeError:
+        checkpoint = torch.load(args.model, map_location="cpu")
     model.load_state_dict({key.replace("module.", ""): value for key, value in checkpoint.items()})
     model.to(device_name)
     model.eval()

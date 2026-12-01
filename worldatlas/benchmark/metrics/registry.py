@@ -136,6 +136,7 @@ def split_suite_level_metrics(metric_names: list[str]) -> tuple[list[str], list[
     """Partition requested metrics into per-sample and suite-level groups."""
     per_sample_metrics: list[str] = []
     suite_level_metrics: list[str] = []
+    seen_per_sample_metrics: set[str] = set()
     seen_suite_metrics: set[str] = set()
     for raw_metric_name in metric_names:
         metric_name = canonical_metric_name(raw_metric_name)
@@ -144,7 +145,9 @@ def split_suite_level_metrics(metric_names: list[str]) -> tuple[list[str], list[
                 suite_level_metrics.append(metric_name)
                 seen_suite_metrics.add(metric_name)
             continue
-        per_sample_metrics.append(raw_metric_name)
+        if metric_name not in seen_per_sample_metrics:
+            per_sample_metrics.append(metric_name)
+            seen_per_sample_metrics.add(metric_name)
     return per_sample_metrics, suite_level_metrics
 
 

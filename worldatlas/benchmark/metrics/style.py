@@ -33,7 +33,7 @@ def _load_gram_backend() -> tuple[Any, Any, Any, Any, Any, Any, Any, str] | None
         return None
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    image_size = 512 if torch.cuda.is_available() else 128
+    image_size = 512
     weights = VGG19_Weights.DEFAULT
     model = vgg19(weights=weights).features.to(device).eval()
     for parameter in model.parameters():
@@ -177,7 +177,9 @@ class StyleConsistencyMetric(Metric):
             "pairing_policy": "first_anchor_to_later_anchors",
             "reference_frame_count": 1 if reference_frame is not None else 0,
             "prediction_frame_count": len(prediction.anchor_frames),
-            "ground_truth_reference_frame_count": len(reference.anchor_frames),
+            "ground_truth_reference_frame_count": (
+                len(reference.anchor_frames) if reference is not None else 0
+            ),
             "paired_frame_count": len(selected_frames),
             "selected_frame_count": len(selected_frames),
             "native_direction": "lower_is_better",

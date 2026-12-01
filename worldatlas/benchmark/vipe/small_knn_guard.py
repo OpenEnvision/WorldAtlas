@@ -20,8 +20,12 @@ GUARD_EVENTS: ContextVar[list | None] = ContextVar("vipe_knn_guard_events", defa
 
 def guarded_nearest_neighbours(native, query, tree, k, record=None):
     n = tree.shape[0]
-    if n >= MIN_TREE_SIZE or n < k or k <= 0:
+    if n >= MIN_TREE_SIZE:
         return native(query, tree, k)
+    if k <= 0 or n < k:
+        raise ValueError(
+            f"Official ViPE KNN cannot run on small tree with n={n} < k={k} (requires 1 <= k <= n)"
+        )
     if (
         query.ndim != 2
         or tree.ndim != 2

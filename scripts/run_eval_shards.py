@@ -155,17 +155,35 @@ def _project_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _resolve_input_path(path: str | None, project_root: Path) -> Path | None:
+    if not path:
+        return None
+    candidate = Path(path)
+    if candidate.is_absolute():
+        return candidate.resolve()
+    cwd_candidate = candidate.resolve()
+    if cwd_candidate.exists():
+        return cwd_candidate
+    project_candidate = (project_root / candidate).resolve()
+    if project_candidate.exists():
+        return project_candidate
+    return cwd_candidate
+
+
 def _resolve_project_path(path: str | None, project_root: Path) -> Path | None:
     from worldatlas.models.config import resolve_model_config_path
 
     if not path:
         return None
     candidate = Path(path)
-    if not candidate.is_absolute():
-        candidate = project_root / candidate
+    if candidate.is_absolute():
+        return resolve_model_config_path(candidate)
+    cwd_candidate = resolve_model_config_path(candidate.resolve())
+    if cwd_candidate.exists():
+        return cwd_candidate
     # Use the same config file for scoring and for report/resume fingerprints,
     # even when the command still names the old flat model config path.
-    return resolve_model_config_path(candidate)
+    return resolve_model_config_path(project_root / candidate)
 
 
 def _sha256_file(path: Path | None) -> str | None:
@@ -225,7 +243,22 @@ def _suites_set(raw: str) -> set[str] | None:
 
 
 def _metric_list(raw: str) -> list[str]:
-    return [item.strip() for item in raw.split(",") if item.strip()]
+    items = [item.strip() for item in raw.split(",") if item.strip()]
+    if not items:
+        return []
+    project_root = _project_root()
+    if str(project_root) not in sys.path:
+        sys.path.insert(0, str(project_root))
+    from worldatlas.benchmark.metrics.registry import canonical_metric_name
+
+    canonical: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        name = canonical_metric_name(item)
+        if name not in seen:
+            seen.add(name)
+            canonical.append(name)
+    return canonical
 
 
 EVAL_CUDA_CACHE_ROOT = Path("/tmp/worldatlas_cuda_cache")
@@ -376,12 +409,14 @@ def _launch_metric_names(args: argparse.Namespace, project_root: Path) -> list[s
 
     from worldatlas.benchmark import load_config
     from worldatlas.benchmark.config import apply_model_metric_overrides
+    from worldatlas.benchmark.metrics.registry import canonical_metric_name
     from worldatlas.models import load_model_config
 
     config_path = _resolve_project_path(args.config, project_root)
     if config_path is None:
         return []
-    model_config = load_model_config(Path(args.model_config)) if args.model_config else None
+    model_config_path = _resolve_project_path(args.model_config, project_root)
+    model_config = load_model_config(model_config_path) if model_config_path is not None else None
     config = apply_model_metric_overrides(load_config(config_path), model_config)
     suites = _suites_set(args.suites)
     names: list[str] = []
@@ -389,7 +424,8 @@ def _launch_metric_names(args: argparse.Namespace, project_root: Path) -> list[s
     for suite_name, metric_names in config.metrics_by_suite.items():
         if suites is not None and suite_name not in suites:
             continue
-        for metric_name in metric_names:
+        for raw_metric_name in metric_names:
+            metric_name = canonical_metric_name(raw_metric_name)
             if metric_name not in seen:
                 seen.add(metric_name)
                 names.append(metric_name)
@@ -608,8 +644,10 @@ def _can_skip_existing_shard(
     if existing != signature:
         return False, "resume signature mismatch"
     requested = [str(name) for name in (signature.get("metrics") or []) if str(name).strip()]
+    from worldatlas.benchmark.metrics.registry import split_suite_level_metrics
     from worldatlas.benchmark.runtime_health import sample_score_failed
 
+    requested_per_sample, _ = split_suite_level_metrics(requested)
     configured = payload.get("requested_metrics") or {}
     if not requested and not configured:
         return False, "existing full-suite report lacks requested metric coverage"
@@ -626,7 +664,15 @@ def _can_skip_existing_shard(
     if len({row.get("sample_id") for row in rows}) != len(rows):
         return False, "duplicate sample scores"
     for row in rows:
-        required = requested or configured.get(row.get("suite"))
+        if requested:
+            required: list[str] | None = requested_per_sample
+        else:
+            configured_required = configured.get(row.get("suite"))
+            required = (
+                None
+                if configured_required is None
+                else split_suite_level_metrics(list(configured_required))[0]
+            )
         if required is None or sample_score_failed(row, required):
             return False, "failed or missing requested metrics: " + ",".join(required or [])
     return True, "compatible"
@@ -643,21 +689,29 @@ def run_shard(args: argparse.Namespace) -> int:
     project_root = _project_root()
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
+    if not os.environ.get("WORLDATLAS_CHECKPOINT_ROOT", "").strip():
+        os.environ["WORLDATLAS_CHECKPOINT_ROOT"] = str(project_root / "ckpt")
 
     from worldatlas.benchmark import load_config, load_manifest, run_benchmark
     from worldatlas.benchmark.config import apply_model_metric_overrides
+    from worldatlas.benchmark.metrics.registry import canonical_metric_name
     from worldatlas.common.progress import log_exception, log_progress
     from worldatlas.models import load_model_config
 
-    config = load_config(Path(args.config))
-    model_config = load_model_config(Path(args.model_config)) if args.model_config else None
+    config_path = _resolve_project_path(args.config, project_root)
+    manifest_path = _resolve_project_path(args.manifest, project_root)
+    if config_path is None or manifest_path is None:
+        raise ValueError("config and manifest paths are required for shard execution")
+    model_config_path = _resolve_project_path(args.model_config, project_root)
+    config = load_config(config_path)
+    model_config = load_model_config(model_config_path) if model_config_path is not None else None
     config = apply_model_metric_overrides(config, model_config)
-    manifest = load_manifest(Path(args.manifest).resolve())
+    manifest = load_manifest(manifest_path.resolve())
     suites = _suites_set(args.suites)
     metrics = _metric_list(args.metrics)
     _apply_metric_override(config, suites, metrics)
     runtime_metrics = metrics or [
-        name
+        canonical_metric_name(name)
         for suite, names in config.metrics_by_suite.items()
         if not suites or suite in suites
         for name in names
@@ -669,7 +723,8 @@ def run_shard(args: argparse.Namespace) -> int:
     if args.limit is not None:
         shard = shard[: args.limit]
 
-    predictions_root = Path(args.predictions_root).resolve()
+    predictions_root = _resolve_input_path(args.predictions_root, project_root)
+    assert predictions_root is not None
     out_dir = Path(args.output_dir).resolve() / f"shard{args.shard_index}"
     model_name = args.model_name or (model_config.name if model_config else predictions_root.name)
     os.environ.setdefault("WORLDATLAS_EVAL_SHARD_INDEX", str(args.shard_index))
@@ -788,16 +843,16 @@ def merge(args: argparse.Namespace, num_shards: int) -> dict:
             if changes:
                 shard_source_changes[str(i)] = changes
 
-    model_config = load_model_config(Path(args.model_config)) if args.model_config else None
-    model_name = args.model_name or (
-        model_config.name if model_config else Path(args.predictions_root).name
-    )
     config_path = _resolve_project_path(args.config, project_root)
     model_config_path = _resolve_project_path(args.model_config, project_root)
     manifest_path = _resolve_project_path(args.manifest, project_root)
-    predictions_root = Path(args.predictions_root).resolve()
-    if config_path is None or manifest_path is None:
-        raise ValueError("config and manifest paths are required for shard merge")
+    predictions_root = _resolve_input_path(args.predictions_root, project_root)
+    if config_path is None or manifest_path is None or predictions_root is None:
+        raise ValueError(
+            "config, manifest, and predictions_root paths are required for shard merge"
+        )
+    model_config = load_model_config(model_config_path) if model_config_path is not None else None
+    model_name = args.model_name or (model_config.name if model_config else predictions_root.name)
 
     config = apply_model_metric_overrides(load_config(config_path), model_config)
     selected_suites = _suites_set(args.suites)
@@ -831,11 +886,13 @@ def merge(args: argparse.Namespace, num_shards: int) -> dict:
         )
     if any(score.suite != manifest_by_id[score.sample_id].suite for score in all_scores):
         raise ValueError("Shard score suite differs from the selected manifest")
+    per_sample_metric_names_by_suite: dict[str, list[str]] = {}
     suite_level_metric_names: dict[str, list[str]] = {}
     for suite_name, metric_names in config.metrics_by_suite.items():
         if selected_suites is not None and suite_name not in selected_suites:
             continue
-        _, suite_metrics = split_suite_level_metrics(metric_names)
+        per_sample_metrics, suite_metrics = split_suite_level_metrics(metric_names)
+        per_sample_metric_names_by_suite[suite_name] = per_sample_metrics
         suite_level_metric_names[suite_name] = suite_metrics
 
     suite_predictions: dict[str, list[PredictionEntry]] = defaultdict(list)
@@ -866,17 +923,28 @@ def merge(args: argparse.Namespace, num_shards: int) -> dict:
 
     aggregate_payload = aggregate_results(all_scores)
     reference_index = None
+    gpus = [g.strip() for g in str(getattr(args, "gpus", "") or "").split(",") if g.strip()]
     if any(suite_level_metric_names.values()):
         reference_index = resolve_reference_index(config)
-        apply_suite_level_metrics(
-            aggregate_payload=aggregate_payload,
-            suite_level_metric_names=suite_level_metric_names,
-            suite_predictions=suite_predictions,
-            suite_sample_ids=suite_sample_ids,
-            config=config,
-            output_dir=base,
-            reference_index=reference_index,
-        )
+        previous_cuda_visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        if gpus:
+            os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(gpus)
+        try:
+            apply_suite_level_metrics(
+                aggregate_payload=aggregate_payload,
+                suite_level_metric_names=suite_level_metric_names,
+                suite_predictions=suite_predictions,
+                suite_sample_ids=suite_sample_ids,
+                config=config,
+                output_dir=base,
+                reference_index=reference_index,
+            )
+        finally:
+            if gpus:
+                if previous_cuda_visible is None:
+                    os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+                else:
+                    os.environ["CUDA_VISIBLE_DEVICES"] = previous_cuda_visible
     suite_level_failure_summary = {
         suite: {
             metric_name: details
@@ -893,6 +961,13 @@ def merge(args: argparse.Namespace, num_shards: int) -> dict:
     suites = sorted({s.suite for s in all_scores})
 
     run_manifest = {
+        "integrity_version": "content_bound_v2",
+        "identity_policy": sorted(
+            {
+                manifest_by_id[s.sample_id].sample_id_policy or "legacy_unverified"
+                for s in all_scores
+            }
+        ),
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "source_changes_by_shard": shard_source_changes,
         "model_name": model_name,
@@ -901,6 +976,7 @@ def merge(args: argparse.Namespace, num_shards: int) -> dict:
         "items": len(all_scores),
         "missing_predictions": sum(1 for s in all_scores if s.error == "missing prediction"),
         "suites": suites,
+        "requested_metrics": per_sample_metric_names_by_suite,
         "reported_metrics": {
             suite: sorted(m.keys()) for suite, m in aggregate_payload["per_metric_summary"].items()
         },
@@ -924,6 +1000,7 @@ def merge(args: argparse.Namespace, num_shards: int) -> dict:
             for suite, m in aggregate_payload.get("not_applicable_summary", {}).items()
             if m
         },
+        "evaluation_protocol": config.protocol.official,
         "num_shards": num_shards,
         "metric_implementation_revisions": aggregate_payload.get(
             "metric_implementation_revisions", {}
@@ -1024,12 +1101,19 @@ def launch(args: argparse.Namespace) -> int:
     project_root = _project_root()
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
+    if not os.environ.get("WORLDATLAS_CHECKPOINT_ROOT", "").strip():
+        os.environ["WORLDATLAS_CHECKPOINT_ROOT"] = str(project_root / "ckpt")
 
     gpus = [g.strip() for g in args.gpus.split(",") if g.strip()]
     workers_per_gpu = resolve_workers_per_gpu(args.workers_per_gpu)
     assignments = expand_shard_assignments(gpus, workers_per_gpu)
     num_shards = len(assignments)
     base = Path(args.output_dir).resolve()
+    config_path = _resolve_project_path(args.config, project_root)
+    manifest_path = _resolve_project_path(args.manifest, project_root)
+    model_config_path = _resolve_project_path(args.model_config, project_root)
+    predictions_root = _resolve_input_path(args.predictions_root, project_root)
+    assert predictions_root is not None
     log_dir = base / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     parent_log = base / "run_eval_shards.parent.log"
@@ -1053,7 +1137,7 @@ def launch(args: argparse.Namespace) -> int:
         workers_per_gpu=workers_per_gpu,
         python=sys.executable,
         output_dir=str(base),
-        predictions_root=str(Path(args.predictions_root).resolve()),
+        predictions_root=str(predictions_root),
     )
     from worldatlas.benchmark.local_checkpoints import prepare_metric_checkpoints
 
@@ -1086,7 +1170,7 @@ def launch(args: argparse.Namespace) -> int:
                     args,
                     shard_index=shard_index,
                     num_shards=num_shards,
-                    predictions_root=Path(args.predictions_root).resolve(),
+                    predictions_root=predictions_root,
                 ),
             )
         if skip_existing:
@@ -1195,11 +1279,11 @@ def launch(args: argparse.Namespace) -> int:
             str(Path(__file__).resolve()),
             "--internal-shard",
             "--config",
-            args.config,
+            str(config_path) if config_path is not None else args.config,
             "--manifest",
-            args.manifest,
+            str(manifest_path) if manifest_path is not None else args.manifest,
             "--predictions-root",
-            args.predictions_root,
+            str(predictions_root),
             "--output-dir",
             str(base),
             "--suites",
@@ -1209,7 +1293,9 @@ def launch(args: argparse.Namespace) -> int:
             "--shard-index",
             str(shard_index),
         ]
-        if args.model_config:
+        if model_config_path is not None:
+            cmd.extend(["--model-config", str(model_config_path)])
+        elif args.model_config:
             cmd.extend(["--model-config", args.model_config])
         if not args.skip_existing_shards:
             cmd.append("--no-skip-existing-shards")
@@ -1269,22 +1355,25 @@ def launch(args: argparse.Namespace) -> int:
             proc.wait(timeout=10.0)
 
     def wait_met3r_warmup(handle) -> str:
-        _shard_index, _gpu_id, proc, _log_file, log_path, _tee_thread = handle
+        _shard_index, _gpu_id, proc, _log_file, log_path, tee_thread = handle
         started = time.time()
         deadline = started + _met3r_warmup_seconds()
         next_note = started + MET3R_WARMUP_SOFT_SECONDS
         while True:
-            if proc.poll() is not None:
-                return "exited"
+            exit_code = proc.poll()
+            if exit_code is not None:
+                tee_thread.join(timeout=5.0)
             try:
                 text = log_path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 text = ""
-            if met3r_warmup_ready_text(text):
-                return "ready"
             if met3r_warmup_load_failed_text(text):
                 _stop_warmup_proc(proc)
                 return "load_failed"
+            if met3r_warmup_ready_text(text):
+                return "ready"
+            if exit_code is not None:
+                return "ready" if exit_code == 0 else "exited"
             now = time.time()
             if now >= deadline:
                 _stop_warmup_proc(proc)
@@ -1394,7 +1483,7 @@ def launch(args: argparse.Namespace) -> int:
             print(
                 f"[run_eval_shards] shard={shard_index} gpu={gpu_id} exited code={code}", flush=True
             )
-            if should_retry_cuda_worker(
+            if not warmup_abort and should_retry_cuda_worker(
                 code, attempts[shard_index], getattr(args, "cuda_retries", DEFAULT_CUDA_RETRIES)
             ):
                 pending.append((shard_index, gpu_id))

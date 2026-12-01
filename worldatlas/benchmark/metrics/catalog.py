@@ -25,13 +25,13 @@ MEMORY_OFFICIAL_METRICS: tuple[str, ...] = (
     "memory_revisit_fidelity",
     "memory_geometric_closure",
     "memory_rendering_recovery",
-    "memory_half_life",
 )
 # ``memory_return_gate`` diagnoses departure/return without blocking memory scoring
 # or entering the dimension average. The rest predate the closed-loop protocol: they compare
 # fixed frame indices, which conflates control error with memory decay.
 MEMORY_GATE_METRIC = "memory_return_gate"
 MEMORY_DIAGNOSTIC_METRICS: tuple[str, ...] = (
+    "memory_half_life",
     "memory_revisit_consistency",
     "memory_symmetry",
     "entity_reappearance_consistency",
@@ -48,7 +48,6 @@ METRIC_DIMENSIONS: dict[str, str] = {
     "memory_geometric_closure": "long_sequence",
     "memory_rendering_recovery": "long_sequence",
     "memory_half_life": "long_sequence",
-    "memory_entity_recall": "long_sequence",
     "scene_memory_f1": "long_sequence",
     "memory_revisit_consistency": "long_sequence",
     "revisit_return_gate": "long_sequence",

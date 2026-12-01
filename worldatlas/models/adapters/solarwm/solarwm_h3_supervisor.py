@@ -57,6 +57,8 @@ def run_supervised(command, *, cwd, env, publish, diagnostics: Path, stall_timeo
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         bufsize=1,
         start_new_session=True,
     )

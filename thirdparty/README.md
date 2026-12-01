@@ -5,14 +5,25 @@ source list is [`sources.lock.json`](sources.lock.json), including full commit I
 and SHA-256 checksums for runtime patches.
 
 ```bash
+# List all pinned sources with [metric], [shared], or [model] tags
 python scripts/checkout_dependencies.py --list
+
+# Check out all pinned benchmark metric sources (recommended for evaluation)
+python scripts/checkout_dependencies.py --metrics
+
+# Or check out only the metric sources needed for a single suite
+python scripts/checkout_dependencies.py --suite image_static
+python scripts/checkout_dependencies.py --suite image_dynamic
+python scripts/checkout_dependencies.py --suite memory_loop
+
+# Check out a specific model adapter source and verify revision + patch checksums
 python scripts/checkout_dependencies.py lingbot-world
 python scripts/checkout_dependencies.py lingbot-world --check
 ```
 
-The installer initializes nested submodules and applies recorded patches. It
-refuses to reset existing checkouts at another revision. Use `--all` only if you
-need every model and metric source.
+The installer initializes nested submodules and applies recorded patches (see
+[`patches/README.md`](patches/README.md)). It refuses to reset existing checkouts
+at another revision. Use `--all` only if you need every model and metric source.
 
 `.gitmodules` registers the 16 dependencies stored as Git submodules. Additional
 sources are installed explicitly by the same helper. Recursive cloning alone
@@ -62,47 +73,57 @@ Only dependencies of retained leaderboard integrations are listed below.
 
 ## Metric and shared runtime sources
 
-These sources support evaluation or are shared by the retained adapters.
+These pinned sources support benchmark evaluation (selected via `--metrics` or
+`--suite <image_static|image_dynamic|memory_loop>`) or are shared across adapters.
 
-| Source | Upstream |
-| --- | --- |
-| `AMT` | [MCG-NKU/AMT](https://github.com/MCG-NKU/AMT.git) |
-| `DROID-SLAM` | [princeton-vl/DROID-SLAM](https://github.com/princeton-vl/DROID-SLAM.git) |
-| `Depth-Anything-3` | [ByteDance-Seed/Depth-Anything-3](https://github.com/ByteDance-Seed/Depth-Anything-3.git) |
-| `FVMD-frechet-video-motion-distance` | [DSL-Lab/FVMD-frechet-video-motion-distance](https://github.com/DSL-Lab/FVMD-frechet-video-motion-distance) |
-| `Grounded-Segment-Anything` | [IDEA-Research/Grounded-Segment-Anything](https://github.com/IDEA-Research/Grounded-Segment-Anything.git) |
-| `GroundingDINO` | [IDEA-Research/GroundingDINO](https://github.com/IDEA-Research/GroundingDINO.git) |
-| `JEDi` | [oooolga/JEDi](https://github.com/oooolga/JEDi) |
-| `Prior-Depth-Anything` | [SpatialVision/Prior-Depth-Anything](https://github.com/SpatialVision/Prior-Depth-Anything.git) |
-| `Pulse-of-Motion` | [taco-group/Pulse-of-Motion](https://github.com/taco-group/Pulse-of-Motion.git) |
-| `RAFT` | [princeton-vl/RAFT](https://github.com/princeton-vl/RAFT.git) |
-| `SEA-RAFT` | [princeton-vl/SEA-RAFT](https://github.com/princeton-vl/SEA-RAFT.git) |
-| `UniDepth` | [lpiccinelli-eth/UniDepth](https://github.com/lpiccinelli-eth/UniDepth.git) |
-| `VFIMamba` | [MCG-NJU/VFIMamba](https://github.com/MCG-NJU/VFIMamba.git) |
-| `Video-Depth-Anything` | [DepthAnything/Video-Depth-Anything](https://github.com/DepthAnything/Video-Depth-Anything.git) |
-| `flash-attention` | [Dao-AILab/flash-attention](https://github.com/Dao-AILab/flash-attention.git) |
-| `mega-sam` | [mega-sam/mega-sam](https://github.com/mega-sam/mega-sam.git) |
-| `met3r` | [mohammadasim98/met3r](https://github.com/mohammadasim98/met3r.git) |
-| `sam2` | [haoyi-duan/sam2](https://github.com/haoyi-duan/sam2.git) |
-| `tapnet` | [google-deepmind/tapnet](https://github.com/google-deepmind/tapnet) |
-| `vipe` | [nv-tlabs/vipe](https://github.com/nv-tlabs/vipe.git) |
+| Source | Suite(s) | Metric(s) | Build / Runtime Notes |
+| --- | --- | --- | --- |
+| `Depth-Anything-3` ([upstream](https://github.com/ByteDance-Seed/Depth-Anything-3.git)) | `image_static` | `geometric_consistency`, `photometric_consistency` | Pure Python (`thirdparty/Depth-Anything-3/src`); weights at `ckpt/DA3-GIANT` |
+| `DROID-SLAM` ([upstream](https://github.com/princeton-vl/DROID-SLAM.git)) | `image_static` | `reprojection_error` | **Compile CUDA ext**: `cd thirdparty/DROID-SLAM && python setup.py install` (needs `torch-scatter`; `DROID-SLAM.patch` adds Ampere/Hopper targets). Weights: `ckpt/official_metrics/droid.pth` |
+| `mega-sam` ([upstream](https://github.com/mega-sam/mega-sam.git)) | `image_static` | `camera_error` (only supported backend) | **Compile CUDA ext** in a dedicated env: `cd thirdparty/mega-sam/base && python setup.py install` (set `MEGASAM_PYTHON`). Uses `checkpoints/megasam_final.pth`, `Depth-Anything/checkpoints/depth_anything_vitl14.pth`, and HF `lpiccinelli/unidepth-v2-vitl14` rev `1d0d3c52f60b5164629d279bb9a7546458e6dcc4` |
+| `met3r` ([upstream](https://github.com/mohammadasim98/met3r.git)) | `image_static` | `met3r_consistency` | Nested `mast3r`/`dust3r` submodules initialized automatically. Also requires **compiling FeatUp CUDA ops** under `ckpt/mhamilton723--FeatUp` (see below), HF `naver/DUSt3R_ViTLarge_BaseDecoder_512_dpt`, `ckpt/torch/hub/checkpoints/dino16_jbu_stack_cocostuff.ckpt`, and `facebookresearch/dino:main` (`dino_deitsmall16`) |
+| `SEA-RAFT` ([upstream](https://github.com/princeton-vl/SEA-RAFT.git)) | `image_static`, `image_dynamic` | `optical_flow_aepe`, `motion_magnitude`, `motion_accuracy` | Pure Python; weights: `ckpt/official_metrics/Tartan-C-T-TSKH-spring540x960-M.pth` |
+| `HPSv3` ([upstream](https://github.com/MizzenAI/HPSv3.git)) | `image_static`, `image_dynamic` | `hpsv3_norm` | Pure Python loaded directly from `thirdparty/HPSv3` (requires `accelerate`, `peft`, `qwen-vl-utils`, `trl` from `requirements/eval-gpu.txt`); weights: `ckpt/HPSv3/{HPSv3.safetensors,HPSv3_7B_local.yaml}` + `ckpt/Qwen2-VL-7B-Instruct` |
+| `JEDi` ([upstream](https://github.com/oooolga/JEDi)) | `image_static`, `image_dynamic` | `jedi` | Needs JAX/V-JEPA overlay (`requirements/metrics-cu121.txt`) + `worldatlas build-reference-corpus`; weights: `ckpt/JEDi/{vith16,ssv2-probe}.pth.tar` |
+| `FVMD-frechet-video-motion-distance` ([upstream](https://github.com/DSL-Lab/FVMD-frechet-video-motion-distance)) | `image_dynamic` | `fvmd` | Needs `requirements/metrics-cu121.txt` + `reference_corpus` (`data/video/dynamic`); weights: `ckpt/torch/hub/checkpoints/pips2_weights.pth` |
+| `tapnet` ([upstream](https://github.com/google-deepmind/tapnet)) | `image_dynamic` | `trajan` | Needs JAX overlay (`requirements/metrics-cu121.txt`); does not use `reference_corpus`. Weights: `ckpt/TRAJAN/{bootstapir_checkpoint_v2.npy,track_autoencoder_ckpt.npz}` |
+| `sam2` ([upstream](https://github.com/haoyi-duan/sam2.git)) | `image_dynamic` | `motion_accuracy` | **Install / compile**: `pip install --no-build-isolation -e thirdparty/sam2`; weights: `ckpt/official_metrics/sam2.1_hiera_base_plus.pt` |
+| `GroundingDINO` ([upstream](https://github.com/IDEA-Research/GroundingDINO.git)) | `image_dynamic` | `motion_accuracy` | **Compile CUDA op**: `pip install --no-build-isolation -e thirdparty/GroundingDINO`; weights: `ckpt/official_metrics/groundingdino_swint_ogc.pth`, `ckpt/official_metrics/bert-base-uncased` |
+| `Grounded-Segment-Anything` ([upstream](https://github.com/IDEA-Research/Grounded-Segment-Anything.git)) | `image_dynamic` | `motion_accuracy` | Provides SAM helper modules; weights: `ckpt/official_metrics/sam_vit_h_4b8939.pth` |
+| `VFIMamba` ([upstream](https://github.com/MCG-NJU/VFIMamba.git)) | `image_dynamic` | `motion_smoothness` | Requires `mamba-ssm` + `causal-conv1d` matching PyTorch/CUDA; weights: `ckpt/official_metrics/{VFIMamba.pkl,alexnet-owt-7be5be79.pth}` |
+| `Pulse-of-Motion` ([upstream](https://github.com/taco-group/Pulse-of-Motion.git)) | `image_dynamic` | `physical_fps_*` | Pure Python; weights: `ckpt/Pulse-of-Motion/vc_common_10_60fps.ckpt` |
+| `vipe` ([upstream](https://github.com/nv-tlabs/vipe.git)) | `memory_loop` | `memory_*`, `keystroke_*` sidecars | **Compile / install**: `pip install --no-build-isolation -e thirdparty/vipe` (`vipe_ext`), `OpenEXR`, `geocalib`; weights: `ckpt/vipe/{droid.pth,geocalib-pinhole.tar}` |
+| `UniDepth` ([upstream](https://github.com/lpiccinelli-eth/UniDepth.git)) | `memory_loop` | ViPE depth sidecar | Offline checkout loaded by ViPE; weights: HF `lpiccinelli/unidepth-v2-vitl14` **Feb 2025 rev `52b349b514bd8b47642f67ac78cb7b5dc5c51dd9`** |
+| `Video-Depth-Anything` ([upstream](https://github.com/DepthAnything/Video-Depth-Anything.git)) | `memory_loop` | ViPE depth sidecar | Weights: `ckpt/Video-Depth-Anything-Small/video_depth_anything_vits.pth` |
+| `Prior-Depth-Anything` ([upstream](https://github.com/SpatialVision/Prior-Depth-Anything.git)) | `memory_loop` | ViPE depth sidecar | Weights: `ckpt/Prior-Depth-Anything/{depth_anything_v2_vitb.pth,prior_depth_anything_vitb.pth}` |
+| `AMT` ([upstream](https://github.com/MCG-NKU/AMT.git)) | `memory_loop` | `long_sequence_motion_smoothness` | Pure Python; weights: `ckpt/amt_model/amt-s.pth` |
+| `RAFT` ([upstream](https://github.com/princeton-vl/RAFT.git)) | `memory_loop` | `long_sequence_dynamic_degree` | Pure Python; weights: `ckpt/raft_model/models/raft-things.pth` |
+| `TransNetV2` ([upstream](https://github.com/soCzech/TransNetV2.git)) | `memory_loop` | `segment_continuity` | Requires `git-lfs` (`git -C thirdparty/TransNetV2 lfs pull`) for TF weights; optional PyTorch conversion in a `tensorflow==2.1` env -> `ckpt/TransNetV2/transnetv2-pytorch-weights.pth` |
+| `flash-attention` ([upstream](https://github.com/Dao-AILab/flash-attention.git)) | Shared (optional) | Model adapters & optional acceleration | Tagged `[shared]` in `--list`; install prebuilt wheel or build from source as needed |
+
+### Additional offline weights & cached builds
+
+- **`met3r_consistency` FeatUp CUDA extension** (`image_static`): `download_metric_checkpoints.sh` checks out [mhamilton723/FeatUp](https://github.com/mhamilton723/FeatUp) (`6b5a6c0e91f75e69194807128dcbc39c3084a30d`) into `ckpt/mhamilton723--FeatUp`. Build its native ops once in your GPU eval environment:
+  ```bash
+  pip install --no-build-isolation -e ckpt/mhamilton723--FeatUp
+  ```
+- **Quality / style / CLIP / DINOv2 weights**: `download_metric_checkpoints.sh` stages offline weights for `prompt_alignment` (`openai/clip-vit-base-patch16`), `background_consistency` (`ckpt/openai--clip-vit-base-patch32`), `style_consistency` & `memory_rendering_recovery` (`ckpt/torch/hub/checkpoints/vgg19-dcbb9e9d.pth`), `image_quality` & `long_sequence_imaging_quality` (`ckpt/musiq/musiq_spaq_ckpt-358bb6af.pth`), `perceptual_quality` & `long_sequence_aesthetic_quality` (`ckpt/torch/hub/clip/{RN50.pt,ViT-L-14.pt}` and `ckpt/torch/hub/pyiqa/{CLIP-IQA+_learned_prompts-603f3273.pth,sac+logos+ava1-l14-linearMSE.pth}`), and `memory_revisit_fidelity` (`facebook/dinov2-base`).
+
+### Memory-track ViPE offline layout
 
 Memory-track ViPE sidecars run official NVIDIA ViPE from `thirdparty/vipe`.
 UniDepth / Video-Depth-Anything / Prior-Depth-Anything load only from these
 WorldAtlas checkouts for offline evaluation:
 
 ```bash
-git submodule update --init \
-  thirdparty/vipe \
-  thirdparty/UniDepth \
-  thirdparty/Video-Depth-Anything \
-  thirdparty/Prior-Depth-Anything
+python scripts/checkout_dependencies.py --suite memory_loop
 ```
 
-Weights stay under `ckpt/` (HF snapshot `1d0d3c52`,
-`Video-Depth-Anything-Small/video_depth_anything_vits.pth`,
-`Prior-Depth-Anything/{depth_anything_v2_vitb.pth,prior_depth_anything_vitb.pth}`,
-plus `ckpt/vipe/{droid.pth,geocalib-pinhole.tar}`).
+Weights stay under `ckpt/`:
+- HF `lpiccinelli/unidepth-v2-vitl14` **Feb 2025 revision `52b349b514bd8b47642f67ac78cb7b5dc5c51dd9`** (note: MegaSAM `camera_error` separately uses the June 2024 revision `1d0d3c52f60b5164629d279bb9a7546458e6dcc4`)
+- `ckpt/Video-Depth-Anything-Small/video_depth_anything_vits.pth`
+- `ckpt/Prior-Depth-Anything/{depth_anything_v2_vitb.pth,prior_depth_anything_vitb.pth}`
+- `ckpt/vipe/{droid.pth,geocalib-pinhole.tar}`
 
 ## Per-model checkout
 

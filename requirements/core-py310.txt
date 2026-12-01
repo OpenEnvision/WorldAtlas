@@ -1,6 +1,6 @@
-# CPU CLI / configuration environment validated on Linux with Python 3.10.
-# Use as constraints: pip install -c requirements/core-py310.txt -e .
-# GPU evaluation and model environments have their own dependency sets.
+# Packaging / CI build constraints validated on Linux with Python 3.10
+# (used by .github/workflows/package.yml; not intended for GPU evaluation).
+# For GPU evaluation, use requirements/eval-gpu.txt instead.
 antlr4-python3-runtime==4.9.3
 av==17.1.0
 certifi==2026.7.22

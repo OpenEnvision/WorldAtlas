@@ -108,11 +108,11 @@ def load_model_config(path: Path) -> ModelRuntimeConfig:
     config_path = resolve_model_config_path(path)
     project_root = worldatlas_project_root()
     payload = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
-    model_payload = payload.get("model", {})
-    supported_suites = [str(value) for value in model_payload.get("supported_suites", [])]
-    prompt_mode = str(model_payload.get("prompt_mode", "prompt_target"))
-    reference_mode = str(model_payload.get("reference_mode", "first_frame"))
-    backend_type = normalize_backend_type(model_payload.get("backend_type", "local_repo"))
+    model_payload = payload.get("model") or {}
+    supported_suites = [str(value) for value in (model_payload.get("supported_suites") or [])]
+    prompt_mode = str(model_payload.get("prompt_mode") or "prompt_target")
+    reference_mode = str(model_payload.get("reference_mode") or "first_frame")
+    backend_type = normalize_backend_type(model_payload.get("backend_type") or "local_repo")
     repo_root = resolve_project_path(model_payload.get("repo_root"))
     entrypoint = model_payload.get("entrypoint")
     if entrypoint is not None:
@@ -132,35 +132,43 @@ def load_model_config(path: Path) -> ModelRuntimeConfig:
         reference_mode=reference_mode,
     )
 
+    task_families_raw = model_payload.get("task_families")
+    artifact_types_raw = model_payload.get("artifact_types")
+    control_signals_raw = model_payload.get("control_signals")
+    roles_raw = model_payload.get("roles")
+    python_bin_raw = model_payload.get("python_bin")
+
     return ModelRuntimeConfig(
         config_path=config_path,
         name=str(model_payload["name"]),
         family=str(model_payload["family"]),
         backend_type=backend_type,
         task_families=normalize_task_families(
-            model_payload.get("task_families", default_task_families)
+            default_task_families if task_families_raw is None else task_families_raw
         ),
         artifact_types=normalize_artifact_types(
-            model_payload.get("artifact_types", default_artifact_types)
+            default_artifact_types if artifact_types_raw is None else artifact_types_raw
         ),
         control_signals=normalize_control_signals(
-            model_payload.get("control_signals", default_controls)
+            default_controls if control_signals_raw is None else control_signals_raw
         ),
-        roles=normalize_model_roles(model_payload.get("roles", ["candidate"])),
-        python_bin=_resolve_python_bin(project_root, model_payload.get("python_bin", "python")),
+        roles=normalize_model_roles(["candidate"] if roles_raw is None else roles_raw),
+        python_bin=_resolve_python_bin(
+            project_root, "python" if python_bin_raw is None else python_bin_raw
+        ),
         repo_root=repo_root,
         checkpoint_dir=_resolve_model_checkpoint_dir(model_payload.get("checkpoint_dir")),
         entrypoint=entrypoint,
-        output_ext=str(model_payload.get("output_ext", ".mp4")),
+        output_ext=str(model_payload.get("output_ext") or ".mp4"),
         supported_suites=supported_suites,
         prompt_mode=prompt_mode,
         reference_mode=reference_mode,
-        env=filter_checkpoint_env_overrides(dict(model_payload.get("env", {}))),
+        env=filter_checkpoint_env_overrides(dict(model_payload.get("env") or {})),
         metric_overrides={
-            str(key): [str(metric) for metric in value]
-            for key, value in model_payload.get("metric_overrides", {}).items()
+            str(key): [str(metric) for metric in (value or [])]
+            for key, value in (model_payload.get("metric_overrides") or {}).items()
         },
-        generation=dict(model_payload.get("generation", {})),
-        api=dict(model_payload.get("api", {})),
-        metadata=dict(model_payload.get("metadata", {})),
+        generation=dict(model_payload.get("generation") or {}),
+        api=dict(model_payload.get("api") or {}),
+        metadata=dict(model_payload.get("metadata") or {}),
     )

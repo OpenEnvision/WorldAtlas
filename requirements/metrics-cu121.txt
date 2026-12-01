@@ -1,7 +1,8 @@
-# Constraints for the optional FVMD, JEDi, and TRAJAN runtime.
+# Constraints for the optional FVMD, JEDi, and TRAJAN runtime (JAX + V-JEPA).
 #
-# Verified with Python 3.10 on H100 GPUs, NVIDIA driver 535, and the
-# WorldAtlas environment inherited through a system-site-packages venv.
+# Verified with Python 3.10 on H100 GPUs, NVIDIA driver 535, and a numpy<2
+# GPU evaluation base environment (see requirements/eval-gpu.txt) inherited
+# through a --system-site-packages venv.
 # Use this file with pip's --constraint option; it is not a standalone lock
 # for the base WorldAtlas/PyTorch environment.
 

@@ -886,7 +886,7 @@ def _link_hf_repo_aliases(
         if link_path.exists() or link_path.is_symlink():
             if link_path.is_symlink() and link_path.resolve() == source_path:
                 continue
-            if link_path.is_dir():
+            if link_path.is_dir() and not link_path.is_symlink():
                 shutil.rmtree(link_path)
             else:
                 link_path.unlink()

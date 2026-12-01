@@ -103,6 +103,12 @@
       "revision": "856dde20aee659246248e20734ef9ba5214f5e44",
       "provenance": "gitlink"
     },
+    "HPSv3": {
+      "path": "thirdparty/HPSv3",
+      "url": "https://github.com/MizzenAI/HPSv3.git",
+      "revision": "bd0c5fcb5f587617b0169c07222ab78d01e2f3c2",
+      "provenance": "upstream_pinned_snapshot"
+    },
     "HY-WorldPlay": {
       "path": "thirdparty/HY-WorldPlay",
       "url": "https://github.com/Tencent-Hunyuan/HY-WorldPlay.git",
@@ -234,6 +240,12 @@
           "sha256": "db8af1cc8ba6e24d131722d0c450af961e212620fc8586ac505f3c24a8de3120"
         }
       ]
+    },
+    "TransNetV2": {
+      "path": "thirdparty/TransNetV2",
+      "url": "https://github.com/soCzech/TransNetV2.git",
+      "revision": "85cef72af9a916bdfd7cc94a670c9cdfbf12d1ed",
+      "provenance": "upstream_pinned_snapshot"
     },
     "UniDepth": {
       "path": "thirdparty/UniDepth",

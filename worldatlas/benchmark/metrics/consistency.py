@@ -103,6 +103,8 @@ class ReprojectionErrorMetric(OfficialMetric):
                 backend=str(result["backend"]),
                 details=details,
             )
+        except MetricLoadError:
+            raise
         except Exception as exc:  # pragma: no cover - heavy runtime failures
             return MetricOutput(
                 raw=None,
@@ -247,6 +249,8 @@ class GvgcGeometryMetric(Metric):
                 eligibility_status="diagnostic",
                 error=payload.get("error") if raw_float is None else None,
             )
+        except MetricLoadError:
+            raise
         except Exception as exc:  # pragma: no cover - backend-specific runtime failures
             return MetricOutput(
                 raw=None,

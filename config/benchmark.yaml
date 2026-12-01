@@ -1,5 +1,6 @@
 paths:
   image_root: data/image
+  # Real-video reference corpus root for suite-level distribution metrics (JEDi, FVMD).
   video_root: data/video
   inventory_dir: artifacts/benchmark/inventory
   manifest_dir: artifacts/benchmark/manifest
@@ -17,8 +18,6 @@ benchmark:
   - 0.6667
   - 1.0
   motion_frame_count: 12
-  dynamic_prefix_ratio: 0.25
-  dynamic_prefix_min_frames: 4
   protocol:
     official: segment_random
     compatibility: anchor_compat
@@ -84,68 +83,6 @@ benchmark:
     - physical_fps_error
     - physical_fps_pct_error
     - physical_fps_intra_video_cv
-    video_static:
-    - prompt_alignment
-    - style_consistency
-    - image_quality
-    - hpsv3_norm
-    - perceptual_quality
-    - brightness_distribution_consistency
-    - color_temperature_constraint
-    - sharpness_retention
-    - temporal_flickering
-    - background_consistency
-    - camera_error
-    - met3r_consistency
-    - reprojection_error
-    - optical_flow_aepe
-    - jedi
-    - epipolar_error
-    - epipolar_inlier_rate
-    - feature_match_coverage
-    - keystroke_strict_action_accuracy
-    - keystroke_partial_action_accuracy
-    - keystroke_traj_score
-    - keystroke_natet
-    - keystroke_nater
-    - rollout_aesthetic_drift
-    - rollout_imaging_drift
-    - geometric_consistency
-    - photometric_consistency
-    video_dynamic:
-    - prompt_alignment
-    - style_consistency
-    - image_quality
-    - hpsv3_norm
-    - perceptual_quality
-    - brightness_distribution_consistency
-    - color_temperature_constraint
-    - sharpness_retention
-    - temporal_flickering
-    - background_consistency
-    - fvmd
-    - jedi
-    - trajan
-    - motion_accuracy
-    - motion_magnitude
-    - motion_smoothness
-    - met3r_consistency
-    - epipolar_error
-    - epipolar_inlier_rate
-    - feature_match_coverage
-    - keystroke_strict_action_accuracy
-    - keystroke_partial_action_accuracy
-    - keystroke_traj_score
-    - keystroke_natet
-    - keystroke_nater
-    - geometric_consistency
-    - photometric_consistency
-    - long_sequence_motion_smoothness
-    - long_sequence_dynamic_degree
-    - long_sequence_aesthetic_quality
-    - long_sequence_imaging_quality
-    - rollout_aesthetic_drift
-    - rollout_imaging_drift
     memory_loop:
     - memory_return_gate
     - memory_scene_f1
@@ -255,7 +192,6 @@ benchmark:
       prompt_mode: empty
     camera_error:
       camera_gt_policy: native_intended
-      droid_intrinsics: actual_resolution
       megasam_output_root: .cache/benchmark/megasam_camera_error
       megasam_skip_existing: true
       megasam_unidepth_cpu_fallback: true
@@ -560,8 +496,10 @@ benchmark:
       # Frozen display stretch of the official [p1=5.21, p99=8.66] score.
       # Raw remains clip((reward - p1) / (p99 - p1)); only the published
       # [0, 1] value is restretched so generated-video scores are not glued to 0.
-      # Reports retain per-sample normalized values. The official leaderboard
-      # applies this stretch AFTER mean(raw), through leaderboard_hpsv3_scoring_v1.json.
+      # per_sample_scores.jsonl retains per-sample normalized values, while both
+      # report summaries (per_metric_summary.json / leaderboard.csv) and the
+      # official leaderboard apply this stretch AFTER mean(raw), via
+      # config/leaderboard_hpsv3_scoring_v1.json.
       lower: -0.20
       upper: 0.55
       higher_is_better: true

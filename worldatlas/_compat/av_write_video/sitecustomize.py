@@ -7,7 +7,15 @@ finished decoding.
 
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import Any
+
+
+def _video_frame_rate(fps: float) -> int | Fraction:
+    rate = Fraction(str(float(fps))).limit_denominator(1001)
+    if rate <= 0:
+        raise ValueError(f"fps must be positive, got {fps}")
+    return int(rate.numerator) if rate.denominator == 1 else rate
 
 
 def _write_video_with_int_pict_type(
@@ -16,8 +24,14 @@ def _write_video_with_int_pict_type(
     fps: float,
     video_codec: str = "libx264",
     options: dict[str, Any] | None = None,
-    **_: Any,
+    audio_array: Any = None,
+    audio_fps: float | None = None,
+    audio_codec: str | None = None,
+    audio_options: dict[str, Any] | None = None,
 ) -> None:
+    del audio_fps, audio_codec, audio_options
+    if audio_array is not None:
+        raise TypeError("PyAV pict_type fallback does not support audio_array muxing")
     import av
     import numpy as np
 
@@ -46,7 +60,7 @@ def _write_video_with_int_pict_type(
 
     container = av.open(str(filename), mode="w")
     try:
-        stream = container.add_stream(video_codec, rate=int(round(float(fps))))
+        stream = container.add_stream(video_codec, rate=_video_frame_rate(fps))
         stream.width = int(frames.shape[2])
         stream.height = int(frames.shape[1])
         stream.pix_fmt = "yuv420p"
@@ -79,6 +93,11 @@ def install_torchvision_write_video_compat() -> None:
             return original(*args, **kwargs)
         except TypeError as exc:
             if "integer is required" not in str(exc):
+                raise
+            has_audio = kwargs.get("audio_array") is not None or (
+                len(args) >= 6 and args[5] is not None
+            )
+            if has_audio:
                 raise
             return _write_video_with_int_pict_type(*args, **kwargs)
 

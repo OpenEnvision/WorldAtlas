@@ -28,32 +28,24 @@ from worldatlas.common.serialization import ensure_dir, write_json
 
 def _conditioning_protocol(
     asset: DiscoveredAsset,
-    *,
-    config: BenchmarkConfig,
 ) -> tuple[str, int | None, float | None, float | None, str | None]:
-    if asset.modality == "image":
-        return "reference_image", 1, None, 0.0, None
-    if asset.asset_level == "video_static":
-        return "first_frame", 1, None, 0.0, "camera_conditioned_scene_exploration"
-    if asset.asset_level == "video_dynamic":
-        prefix_ratio = min(max(config.dynamic_prefix_ratio, 0.0), 0.95)
-        return (
-            "reference_video",
-            max(int(config.dynamic_prefix_min_frames), 1),
-            prefix_ratio,
-            prefix_ratio,
-            "prefix_rollout_world_continuation",
+    if asset.modality != "image":
+        raise ValueError(
+            "Only image-conditioned benchmark assets are supported in manifests, got "
+            f"modality={asset.modality!r} asset_level={asset.asset_level!r}; "
+            "dataset videos are indexed separately via benchmark.reference_corpus."
         )
-    return "first_frame", 1, None, 0.0, None
+    return "reference_image", 1, None, 0.0, None
 
 
 def build_manifest(assets: list[DiscoveredAsset], config: BenchmarkConfig) -> list[BenchmarkSample]:
+    del config
     counters: dict[tuple[str, str, str], int] = defaultdict(int)
     manifest: list[BenchmarkSample] = []
     identities: dict[str, str] = {}
 
     ordered_assets = sorted(
-        assets,
+        (asset for asset in assets if asset.usable),
         key=lambda item: (
             item.asset_level,
             item.style or "",
@@ -96,7 +88,7 @@ def build_manifest(assets: list[DiscoveredAsset], config: BenchmarkConfig) -> li
             conditioning_end_ratio,
             evaluation_start_ratio,
             track,
-        ) = _conditioning_protocol(asset, config=config)
+        ) = _conditioning_protocol(asset)
         task_family = task_family_for_suite(suite, track=track)
         prediction_modality = prediction_modality_for_task(
             suite=suite,

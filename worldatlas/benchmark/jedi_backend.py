@@ -30,10 +30,14 @@ from worldatlas.benchmark.distribution_clips import (
 )
 from worldatlas.benchmark.jedi_reference import prepare_reference_selection
 from worldatlas.benchmark.metrics.base import normalize_score
-from worldatlas.common.checkpoints import checkpoint_env, filter_checkpoint_env_overrides
+from worldatlas.common.checkpoints import (
+    checkpoint_env,
+    filter_checkpoint_env_overrides,
+    project_root,
+)
 from worldatlas.common.progress import log_progress
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = project_root()
 DEFAULT_JEDI_REPO_CANDIDATES = (PROJECT_ROOT / "thirdparty" / "JEDi",)
 DEFAULT_ANALYSIS_SIZE = 224
 
@@ -193,18 +197,19 @@ def _reference_cache_guard(features: Path):
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def _visible_cuda_tokens() -> list[str]:
-    raw = os.environ.get("WORLDATLAS_JEDI_DEVICE_IDS") or os.environ.get("CUDA_VISIBLE_DEVICES")
+def _parse_cuda_tokens(raw: str | None) -> list[str]:
     if raw is None or not str(raw).strip() or str(raw).strip() == "-1":
         return []
     return [token.strip() for token in str(raw).split(",") if token.strip()]
+
+
+def _visible_cuda_tokens() -> list[str]:
+    raw = os.environ.get("WORLDATLAS_JEDI_DEVICE_IDS") or os.environ.get("CUDA_VISIBLE_DEVICES")
+    return _parse_cuda_tokens(raw)
 
 
 def _parent_cuda_tokens() -> list[str]:
-    raw = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if raw is None or not str(raw).strip() or str(raw).strip() == "-1":
-        return []
-    return [token.strip() for token in str(raw).split(",") if token.strip()]
+    return _parse_cuda_tokens(os.environ.get("CUDA_VISIBLE_DEVICES"))
 
 
 def _resolve_device_ids(runtime: dict[str, Any]) -> list[int]:
@@ -212,13 +217,17 @@ def _resolve_device_ids(runtime: dict[str, Any]) -> list[int]:
 
     V-JEPA is hardcoded to ``cuda:0`` plus a process group, so multiple visible
     devices become independent workers (each sees one GPU as ``cuda:0``), not a
-    different MMD. ``device_ids`` in runtime wins; otherwise a multi-id
+    different MMD. ``device_ids`` in runtime wins, followed by explicit
+    ``WORLDATLAS_JEDI_DEVICE_IDS``; otherwise a multi-id
     ``CUDA_VISIBLE_DEVICES`` is remapped to ``0..n-1``.
     """
     configured = runtime.get("device_ids")
     if configured:
         return [int(value) for value in configured]
-    tokens = _visible_cuda_tokens()
+    explicit = _parse_cuda_tokens(os.environ.get("WORLDATLAS_JEDI_DEVICE_IDS"))
+    if explicit:
+        return [int(value) for value in explicit]
+    tokens = _parent_cuda_tokens()
     if len(tokens) > 1:
         return list(range(len(tokens)))
     return [0]
@@ -349,8 +358,10 @@ def _inprocess_shards() -> bool:
     }
 
 
-def _map_feature_shards(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if len(payloads) == 1 or _inprocess_shards():
+def _map_feature_shards(
+    payloads: list[dict[str, Any]], *, force_spawn: bool = False
+) -> list[dict[str, Any]]:
+    if _inprocess_shards() or (len(payloads) == 1 and not force_spawn):
         return [_extract_shard_payload(item) for item in payloads]
     import multiprocessing as mp
 
@@ -369,7 +380,8 @@ def _extract_jedi_side(
     verified_counts: dict[str, int] | None = None,
 ) -> tuple[np.ndarray, ClipBuildReport, str]:
     work_dir.mkdir(parents=True, exist_ok=True)
-    if len(device_ids) <= 1 or len(entries) <= 1:
+    default_single_device = not device_ids or (len(device_ids) == 1 and int(device_ids[0]) == 0)
+    if default_single_device or (len(entries) <= 1 and int(device_ids[0]) == 0):
         array, report = build_clip_array(
             entries, spec, label=label, verified_counts=verified_counts
         )
@@ -407,7 +419,10 @@ def _extract_jedi_side(
                 ),
             }
         )
-    finished = _map_feature_shards(payloads)
+    finished = _map_feature_shards(
+        payloads,
+        force_spawn=bool(device_ids and int(device_ids[0]) != 0),
+    )
     features = np.concatenate([np.load(item["feature_npy"]) for item in finished], axis=0)
     report = _merge_described_reports(
         [item["report"] for item in finished],
@@ -505,7 +520,9 @@ def compute_jedi_distance(
     feature_dir.mkdir(parents=True, exist_ok=True)
 
     device_ids = _resolve_device_ids(runtime)
-    use_shards = len(device_ids) > 1 and (len(prediction_entries) > 1 or len(reference_entries) > 1)
+    use_shards = (
+        len(device_ids) > 1 and (len(prediction_entries) > 1 or len(reference_entries) > 1)
+    ) or (bool(device_ids) and int(device_ids[0]) != 0)
     details: dict[str, Any] = {
         "reference_signature": reference_signature,
         "prediction_signature": prediction_signature,

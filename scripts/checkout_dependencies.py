@@ -13,6 +13,86 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Pinned thirdparty/ repositories required by each official benchmark suite.
+SUITE_METRIC_SOURCES: dict[str, tuple[str, ...]] = {
+    "image_static": (
+        "Depth-Anything-3",
+        "DROID-SLAM",
+        "HPSv3",
+        "JEDi",
+        "SEA-RAFT",
+        "mega-sam",
+        "met3r",
+    ),
+    "image_dynamic": (
+        "FVMD-frechet-video-motion-distance",
+        "HPSv3",
+        "JEDi",
+        "tapnet",
+        "SEA-RAFT",
+        "sam2",
+        "GroundingDINO",
+        "Grounded-Segment-Anything",
+        "VFIMamba",
+        "Pulse-of-Motion",
+    ),
+    "memory_loop": (
+        "vipe",
+        "UniDepth",
+        "Video-Depth-Anything",
+        "Prior-Depth-Anything",
+        "AMT",
+        "RAFT",
+        "TransNetV2",
+    ),
+}
+METRIC_SOURCES: tuple[str, ...] = tuple(
+    dict.fromkeys(name for names in SUITE_METRIC_SOURCES.values() for name in names)
+)
+SHARED_RUNTIME_SOURCES: frozenset[str] = frozenset({"flash-attention"})
+
+
+def source_role(name: str) -> str:
+    if name in METRIC_SOURCES:
+        return "metric"
+    if name in SHARED_RUNTIME_SOURCES:
+        return "shared"
+    return "model"
+
+
+def parse_suite_selections(raw_suites: list[str] | None) -> list[str]:
+    selected: list[str] = []
+    for raw in raw_suites or []:
+        for token in raw.split(","):
+            suite = token.strip()
+            if not suite:
+                continue
+            if suite not in SUITE_METRIC_SOURCES:
+                valid = ", ".join(SUITE_METRIC_SOURCES)
+                raise ValueError(f"unknown suite {suite!r}; expected one of: {valid}")
+            if suite not in selected:
+                selected.append(suite)
+    return selected
+
+
+def resolve_requested_names(
+    sources: dict[str, dict],
+    *,
+    names: list[str],
+    all_sources: bool,
+    metrics: bool,
+    suites: list[str] | None,
+) -> list[str]:
+    if all_sources:
+        return list(sources)
+    selected: list[str] = []
+    if metrics:
+        selected.extend(METRIC_SOURCES)
+    for suite in parse_suite_selections(suites):
+        selected.extend(SUITE_METRIC_SOURCES[suite])
+    selected.extend(names)
+    return list(dict.fromkeys(selected))
+
 
 def git(path: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(
@@ -42,16 +122,26 @@ def prepare(root: Path, name: str, source: dict, *, check_only: bool) -> None:
         and probe.returncode == 0
         and Path(probe.stdout.strip()).resolve() == destination.resolve()
     )
-    if not is_checkout:
+    has_head = (
+        is_checkout
+        and git(destination, "rev-parse", "--verify", "HEAD", check=False).returncode == 0
+    )
+    if not has_head:
         if check_only:
-            raise RuntimeError(f"{name}: missing checkout; run this command without --check")
-        if destination.is_symlink() or (destination.exists() and any(destination.iterdir())):
             raise RuntimeError(
-                f"{name}: {destination} contains files; choose an empty checkout directory"
+                f"{name}: missing or incomplete checkout; run this command without --check"
             )
-        destination.mkdir(parents=True, exist_ok=True)
-        git(destination, "init")
-        git(destination, "remote", "add", "origin", source["url"])
+        if not is_checkout:
+            if destination.is_symlink() or (destination.exists() and any(destination.iterdir())):
+                raise RuntimeError(
+                    f"{name}: {destination} contains files; choose an empty checkout directory"
+                )
+            destination.mkdir(parents=True, exist_ok=True)
+            git(destination, "init")
+        if git(destination, "remote", "get-url", "origin", check=False).returncode == 0:
+            git(destination, "remote", "set-url", "origin", source["url"])
+        else:
+            git(destination, "remote", "add", "origin", source["url"])
         git(destination, "fetch", "--depth", "1", "origin", revision)
         git(destination, "checkout", "--detach", "FETCH_HEAD")
     actual = git(destination, "rev-parse", "HEAD").stdout.strip()
@@ -93,6 +183,20 @@ def main() -> int:
     parser.add_argument("names", nargs="*", help="Dependency names from --list")
     parser.add_argument("--list", action="store_true", help="List available pinned dependencies")
     parser.add_argument(
+        "--metrics",
+        action="store_true",
+        help="Prepare all pinned benchmark metric sources (excludes model adapters)",
+    )
+    parser.add_argument(
+        "--suite",
+        action="append",
+        metavar="SUITE",
+        help=(
+            "Prepare pinned metric sources for one or more suites "
+            f"(repeatable or comma-separated: {', '.join(SUITE_METRIC_SOURCES)})"
+        ),
+    )
+    parser.add_argument(
         "--all", action="store_true", help="Prepare every dependency; downloads can be large"
     )
     parser.add_argument(
@@ -102,11 +206,21 @@ def main() -> int:
     sources = json.loads((ROOT / "thirdparty/sources.lock.json").read_text())["sources"]
     if args.list:
         for name, source in sources.items():
-            print(f"{name:40} {source['revision']}  {source['url']}")
+            tag = f"[{source_role(name)}]"
+            print(f"{name:40} {tag:8} {source['revision']}  {source['url']}")
         return 0
-    names = list(sources) if args.all else list(dict.fromkeys(args.names))
+    try:
+        names = resolve_requested_names(
+            sources,
+            names=args.names,
+            all_sources=args.all,
+            metrics=args.metrics,
+            suites=args.suite,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     if not names:
-        parser.error("select one or more names, --all, or --list")
+        parser.error("select one or more names, --metrics, --suite, --all, or --list")
     unknown = set(names) - sources.keys()
     if unknown:
         parser.error(f"unknown dependencies: {', '.join(sorted(unknown))}; see --list")
