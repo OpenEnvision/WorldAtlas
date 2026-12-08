@@ -35,5 +35,6 @@ jobs:
       - run: python -m pip check
       - run: worldatlas --help
       - run: python scripts/check_installation.py
+      - run: python scripts/check_public_evaluation.py
       - run: python -m compileall -q worldatlas
       - run: python -m build

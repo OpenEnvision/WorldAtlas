@@ -5,6 +5,7 @@ Small helpers around the `worldatlas` CLI. Most workflows use the CLI directly; 
 | Script | Purpose |
 |--------|---------|
 | [`check_installation.py`](check_installation.py) | Validate CLI and configuration imports; optionally check a model runtime layout |
+| [`check_public_evaluation.py`](check_public_evaluation.py) | Smoke-test public report generation without reference videos or metric weights |
 | [`checkout_dependencies.py`](checkout_dependencies.py) | Fetch pinned source revisions and apply recorded runtime patches (`--metrics`, `--suite`, `--all`, `--check`) |
 | [`download_metric_checkpoints.sh`](download_metric_checkpoints.sh) | Download offline benchmark metric weights into `ckpt/` (`--suite`, `--hf-cache`, `--all`, `--force`, `--dry-run`) |
 | [`run_eval_shards.py`](run_eval_shards.py) | Multi-GPU sharded `worldatlas evaluate` |
@@ -24,10 +25,10 @@ bash scripts/download_metric_checkpoints.sh --suite image_static
 bash scripts/download_metric_checkpoints.sh --all
 
 python scripts/run_eval_shards.py \
-  --config config/benchmark.yaml \
-  --manifest artifacts/predictions/my-model/evaluation_manifest.jsonl \
-  --predictions-root artifacts/predictions/my-model \
-  --output-dir artifacts/benchmark/reports/my-model-sharded \
+  --config config/benchmark_public.yaml \
+  --manifest artifacts/public-eval/predictions/my-model/evaluation_manifest.jsonl \
+  --predictions-root artifacts/public-eval/predictions/my-model \
+  --output-dir artifacts/public-eval/reports/my-model-sharded \
   --suites image_static
 ```
 
