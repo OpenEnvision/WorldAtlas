@@ -98,6 +98,7 @@ hope_jobs/
 scripts/*
 !scripts/README.md
 !scripts/check_installation.py
+!scripts/check_public_evaluation.py
 !scripts/checkout_dependencies.py
 !scripts/download_metric_checkpoints.sh
 !scripts/run_eval_shards.py

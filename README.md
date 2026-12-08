@@ -47,7 +47,7 @@ To submit your model, see the [Submission guide](https://worldatlas.worldatlas-s
 
 ## 🚀 Quick Start
 
-Full hosted documentation is available in [Getting Started](https://worldatlas.worldatlas-site.workers.dev/doc/getting-started/) ([中文](https://worldatlas.worldatlas-site.workers.dev/doc/zh/getting-started/)). The essential in-repo steps are summarized below.
+For runtime setup and adapters, see [Getting Started](https://worldatlas.worldatlas-site.workers.dev/doc/getting-started/) ([中文](https://worldatlas.worldatlas-site.workers.dev/doc/zh/getting-started/)). For the public dataset and evaluation commands, follow the steps below.
 
 ### 1. Prerequisites & Environments
 
@@ -64,54 +64,22 @@ pip install -r requirements/eval-gpu.txt -e .
 pip install -c requirements/metrics-cu121.txt jax jaxlib flax optax dm-haiku einops vjepa
 ```
 
-### 2. Download Dataset & Build Manifests
+### 2. Download the Public Split & Build the Image Manifest
 
-Download the benchmark dataset (~73 GB, Apache-2.0) from [Hugging Face](https://huggingface.co/datasets/OpenEnvisionLab/WorldAtlas) (accept the dataset terms and run `huggingface-cli login` first) or [ModelScope](https://modelscope.cn/datasets/OpenEnvision/WorldAtlas) directly into `data/`:
-
-```bash
-# Download the full dataset into data/
-huggingface-cli download OpenEnvisionLab/WorldAtlas \
-  --repo-type dataset \
-  --local-dir data
-
-# Or download only a subset (e.g. image_static + its reference videos)
-huggingface-cli download OpenEnvisionLab/WorldAtlas \
-  --repo-type dataset \
-  --local-dir data \
-  --include "image/image_annotations.json" \
-  --include "image/static/*" \
-  --include "video/static/*"
-```
-
-Resulting layout under `data/` (matching `config/benchmark.yaml`):
-
-```text
-data/
-├── image/
-│   ├── image_annotations.json          # annotations for all 5,000 static & dynamic images
-│   ├── static/                         # 3,372 images
-│   │   └── <style>/<environment>/<scene>/<image>.{jpg,jpeg,png}
-│   ├── dynamic/                        # 1,628 images + object masks
-│   │   └── <style>/
-│   │       ├── images/<motion_category>/<image>.{jpg,jpeg,png}
-│   │       └── masks/<motion_category>/<stem>/{*.png,meta.json}
-│   └── memory/
-│       ├── 30s/                        # 480 initial images (.png) + cases.jsonl + name_mapping.csv + selection.json
-│       └── 60s/                        # 480 initial images (.png) + cases.jsonl + name_mapping.csv + selection.json
-└── video/                              # 4,961 real reference videos (benchmark.reference_corpus for jedi & fvmd)
-    ├── static/                         # 4,000 videos (duration buckets: 0-5s, 5-10s, 10-20s)
-    │   └── <style>/<environment>/<scene>/<duration_bucket>/<video>.mp4
-    └── dynamic/                        # 961 videos
-        └── videos/<motion_category>/<video>.mp4
-```
+Use the [Hugging Face public evaluation snapshot](https://huggingface.co/datasets/OpenEnvisionLab/WorldAtlas/tree/0acbbf289d9b11cf6313dd54166247513b339cc5) (about 4.4 GB, gated). Accept the dataset terms on Hugging Face and authenticate with `hf auth login`. Use a fresh `data/public/` directory so assets from an older full download do not enter the public manifest.
 
 ```bash
-# Build evaluation manifest (use --memory-duration-seconds 30 or 60 to select memory pool)
-worldatlas build-manifest --config config/benchmark.yaml
+hf download OpenEnvisionLab/WorldAtlas \
+  --repo-type dataset \
+  --revision 0acbbf289d9b11cf6313dd54166247513b339cc5 \
+  --local-dir data/public
 
-# Index real reference videos for suite-level distribution metrics (jedi, fvmd)
-worldatlas build-reference-corpus --config config/benchmark.yaml
+worldatlas build-manifest --config config/benchmark_public.yaml --memory-loops none
 ```
+
+The image manifest should contain **1,180 static** and **570 dynamic** cases; check `artifacts/public-eval/manifest/worldatlas_suite_summary.csv` before generating predictions. The same download includes **168 memory cases at 30s** and **168 at 60s**, with the released assignments in `image/memory/{30s,60s}/cases.jsonl`. Keep these tracks separate. The image command above deliberately skips memory: rebuilding from a reduced image pool can reassign the published trajectories. For public memory comparisons, use the released case identities and itineraries, not locally reassigned ones.
+
+The public preset does not require reference videos or a reference index. Reports mark JEDi (static/dynamic) and FVMD (dynamic) **not applicable**, not zero. The organizers hold the reference videos and the separate 65% verification split. Public self-evaluation is for development and ablations; it is not an official leaderboard result.
 
 ### 3. Check Out Metric Sources & Download Checkpoints
 
@@ -144,28 +112,28 @@ Metrics with compiled CUDA extensions (`DROID-SLAM`, `mega-sam/base`, `sam2`, `G
 
 ## 🎮 Evaluate Your Model
 
-1. Complete the setup in [Getting Started](https://worldatlas.worldatlas-site.workers.dev/doc/getting-started/).
+1. Build the public manifest as above and install the model adapter and metrics you need.
 2. Generate videos and score their content-bound evaluation manifest:
 
 ```bash
 # End-to-end (generate + evaluate)
 worldatlas run-model \
-  --config config/benchmark.yaml \
+  --config config/benchmark_public.yaml \
   --model-config config/models/lingbot_world/lingbot_world.yaml \
   --suites image_static
 
 # Evaluate a completed WorldAtlas generation run
 worldatlas evaluate \
-  --config config/benchmark.yaml \
-  --manifest artifacts/predictions/my-model/evaluation_manifest.jsonl \
-  --predictions-root artifacts/predictions/my-model \
+  --config config/benchmark_public.yaml \
+  --manifest artifacts/public-eval/predictions/my-model/evaluation_manifest.jsonl \
+  --predictions-root artifacts/public-eval/predictions/my-model \
   --model-name my_custom_model
 
 # Sharded multi-GPU evaluation
 python scripts/run_eval_shards.py --help
 ```
 
-Reports land in `artifacts/benchmark/reports/<model>/` (`per_sample_scores.jsonl`, `per_metric_summary.json`, `per_dimension_summary.json`, `leaderboard.csv`).
+By default public reports land in `artifacts/public-eval/reports/<model>/`. Keep the generation records, content-bound evaluation manifest, effective configs, dataset revision, and full report (including `not_applicable_summary.json`). Share these with the organizers as described in the [Submission guide](https://worldatlas.worldatlas-site.workers.dev/doc/submission/) when requesting official verification. Do not present a smoke run or a public-only score as leaderboard verification.
 
 **Generation suites** (what models produce and what the leaderboard scores)
 
@@ -175,14 +143,14 @@ Reports land in `artifacts/benchmark/reports/<model>/` (`per_sample_scores.jsonl
 | `image_dynamic` | Image + mask / motion label | Dynamic prompt, object motion |
 | `memory_loop` | Still image (interactive models) | Closed-loop 60s (`*_memory.yaml`) or 30s (`*_memory_30s.yaml`) rollout → long sequence |
 
-**Reference video corpus**
+**Organizer reference video corpus (not part of the public download)**
 
 | Collection | Role |
 | --- | --- |
 | `data/video/static` | Real-video reference corpus for `image_static` distribution metrics (`jedi`) |
 | `data/video/dynamic` | Real-video reference corpus for `image_dynamic` distribution metrics (`jedi`, `fvmd`) |
 
-These clips live under `data/video` and are indexed solely as `benchmark.reference_corpus` (not as evaluation suites). Image-conditioned predictions are scored *against* that corpus.
+In the organizer workflow, `config/benchmark.yaml` indexes these clips via `benchmark.reference_corpus` (not as evaluation suites). Use `config/benchmark_public.yaml` for self-evaluation without them.
 
 **Dimensions** (headline official metrics; full list on each dimension page)
 
