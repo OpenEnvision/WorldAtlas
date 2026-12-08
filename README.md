@@ -30,6 +30,7 @@
 
 ## 📢 News
 
+- **[2026/12/08]** 🔒 WorldAtlas is now split into a **35% Public Evaluation Split** and a **65% Private Verification Split** to keep the leaderboard fair and prevent benchmark contamination. The public split (1,750 annotated images: 1,180 static + 570 dynamic with object masks, plus 336 closed-loop memory cases: 168 × 30s + 168 × 60s) is available on [Hugging Face](https://huggingface.co/datasets/OpenEnvisionLab/WorldAtlas) for self-evaluation, adapter development, and ablations. The private split and the reference video corpus (used for `JEDi` / `FVMD`) are held by the organizers for official verification. See the [Submission guide](https://worldatlas.worldatlas-site.workers.dev/doc/submission/) to get official results.
 - **[2026/10/15]** 🚀 WorldAtlas is now open-sourcing as a preview! Released the dataset, evaluation code, model weights, leaderboard, and dataset gallery. 🌐
 
 ## ✨ Contributions
